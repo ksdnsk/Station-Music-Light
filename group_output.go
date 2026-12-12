@@ -264,7 +264,7 @@ func (g *musicGroup) receive(ctx context.Context, p fullPlayer, t musicTrack, c 
 	defer cancel()
 	userStop := false
 	done := make(chan struct{})
-	art := musicTrack{state: "active", id: t.followerID, cover: t.cover}
+	art := musicTrack{state: "active", id: t.followerID, group: t.group, cover: t.cover}
 	p.art.replacement.Store(&art)
 	defer p.art.replacement.Store(nil)
 	go func() {

@@ -37,6 +37,9 @@ func runFullMusic(ctx context.Context, art *nativeArtwork, interrupts *atomic.Ui
 		listenerDone := make(chan struct{})
 		go func() { defer close(listenerDone); group.listen(ctx, p) }()
 		defer func() { <-listenerDone }()
+		volumeDone := make(chan struct{})
+		go func() { defer close(volumeDone); group.watchVolume(ctx, p, groupLog) }()
+		defer func() { <-volumeDone }()
 	} else {
 		group = &musicGroup{}
 		defer group.forgetRecording()

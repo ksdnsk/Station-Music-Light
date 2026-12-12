@@ -135,6 +135,14 @@ func (g *musicGroup) serveOffers(parent context.Context, p fullPlayer) error {
 			if _, err = hex.DecodeString(m.Session); err != nil {
 				return
 			}
+			if m.Op == "local-volume" {
+				if len(m.VolumeRequest) == 64 {
+					if _, err := hex.DecodeString(m.VolumeRequest); err == nil {
+						g.localVolume.remember(volumeNotice{time.Now(), m.Session, m.Track, m.VolumeRequest})
+					}
+				}
+				return
+			}
 			// The old leader can already be reserving an output as a follower.
 			// Its immutable stopped position must still be readable then.
 			if m.Op == "position" {

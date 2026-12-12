@@ -40,6 +40,7 @@ type stoppedRecording struct {
 }
 
 type musicGroup struct {
+	localVolume      volumeHistory
 	stopped          atomic.Pointer[stoppedRecording]
 	resumePolicy     groupResumePolicy
 	previousStale    musicTrack
@@ -99,6 +100,7 @@ func (g *musicGroup) peer(host string) bool {
 }
 
 type groupMessage struct {
+	VolumeRequest      string `json:",omitempty"` // one-way request digest, never a remote mixer level
 	ContentSHA         string
 	Op, Track, Session string
 	Cover              string

@@ -195,6 +195,8 @@ func nativeTrack() musicTrack {
 }
 
 type nativeArtwork struct {
+	volumeControl   atomic.Pointer[volumeControl]
+	volumeAPI       luna                       // immutable, local Luna only
 	rooms           *musicGroup                // immutable route configuration, set before starting the player
 	promotionCover  atomic.Pointer[musicTrack] // same recording between solo teardown and group preparation
 	renderingNative atomic.Bool

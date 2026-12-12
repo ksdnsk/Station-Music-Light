@@ -22,19 +22,25 @@ var transportCommands = func() map[string]string {
 	return commands
 }()
 
-func playbackIntent(text string) string {
+func commandPhrase(text string) string {
+	text = strings.ReplaceAll(text, "%", " процентов ")
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
 			return unicode.ToLower(r)
 		}
 		return ' '
 	}, text)
-	phrase := strings.TrimPrefix(strings.Join(strings.Fields(text), " "), "алиса ")
+	return strings.TrimPrefix(strings.Join(strings.Fields(text), " "), "алиса ")
+}
+
+func playbackIntent(text string) string {
+	phrase := commandPhrase(text)
+	if volumeAction(phrase) != "" {
+		return "volume"
+	}
 	switch phrase {
 	case "продолжи везде", "продолжай везде", "продолжи музыку везде", "продолжай музыку везде", "продолжи на всех колонках":
 		return "play-everywhere"
-	case "громче", "тише":
-		return "volume"
 	}
 	action := transportCommands[phrase]
 	if action == "Pause" {

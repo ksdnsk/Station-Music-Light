@@ -62,6 +62,7 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 		var e struct {
 			Phase      string `json:"phase"`
 			Source     string `json:"source"`
+			RequestID  string `json:"request_id"`
 			Final      bool   `json:"final"`
 			Initial    bool   `json:"initial_snapshot"`
 			Transcript string `json:"transcript"`
@@ -71,8 +72,12 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 			intent := playbackIntent(e.Transcript)
 			local := e.Source == "command"
 			if intent == "volume" {
+				now := time.Now()
 				if !local {
-					art.volumeAt.Store(time.Now().UnixNano())
+					art.volumeAt.Store(now.UnixNano())
+				}
+				if c := art.volumeControl.Load(); c != nil {
+					c.heard(ctx, l, now, e.Source, e.Phase, e.RequestID, e.Transcript)
 				}
 			} else if e.Transcript != "" {
 				at := time.Now()
@@ -98,6 +103,10 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 			idleUntil.Store(time.Now().Add(2 * time.Second).UnixNano())
 		} else {
 			idleUntil.Store(0)
+		}
+		// Do not queue recognizer partials ahead of a cancellable final phrase.
+		if err == nil && e.Phase != "" && e.Phase != "idle" && e.Phase != "unknown" {
+			continue
 		}
 		delay := 100 * time.Millisecond
 		if err != nil {
@@ -173,7 +182,7 @@ func runMedia(ctx context.Context, art *nativeArtwork, interrupts *atomic.Uint64
 }
 
 func run(ctx context.Context, l luna) {
-	var art nativeArtwork
+	art := nativeArtwork{volumeAPI: l}
 	var workers sync.WaitGroup
 	defer workers.Wait()
 

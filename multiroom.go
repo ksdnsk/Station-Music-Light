@@ -17,24 +17,31 @@ type followerPlayback struct {
 	updated time.Time
 }
 
+func readFollowerEvent(line []byte) (string, time.Time, bool) {
+	if !bytes.Contains(line, []byte("MultiroomSlavePlayer.")) && !bytes.Contains(line, []byte("isMultiroomPlayerPlaying=")) {
+		return "", time.Time{}, false
+	}
+	event := followerEvent.FindSubmatch(line)
+	if event == nil {
+		return "", time.Time{}, false
+	}
+	stamp, err := time.ParseInLocation("2006-01-02 15:04:05.000", string(event[1]), time.UTC)
+	return string(event[2]), stamp, err == nil
+}
+
 func (p *followerPlayback) playing(path, id string, now time.Time) bool {
 	ok := p.log.read(path, func(line []byte) {
-		if !bytes.Contains(line, []byte("MultiroomSlavePlayer.")) && !bytes.Contains(line, []byte("isMultiroomPlayerPlaying=")) {
-			return
+		if stream, stamp, valid := readFollowerEvent(line); valid {
+			p.id, p.updated = stream, stamp
 		}
-		event := followerEvent.FindSubmatch(line)
-		if event == nil {
-			return
-		}
-		stamp, err := time.ParseInLocation("2006-01-02 15:04:05.000", string(event[1]), time.UTC)
-		if err != nil {
-			return
-		}
-		p.id, p.updated = string(event[2]), stamp
 	})
 	if !ok {
 		p.id = ""
 	}
+	return p.live(id, now)
+}
+
+func (p *followerPlayback) live(id string, now time.Time) bool {
 	age := now.Sub(p.updated)
 	return p.id != "" && p.id == id && age >= -time.Second && age <= 40*time.Second
 }
