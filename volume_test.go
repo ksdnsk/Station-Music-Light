@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -513,5 +515,121 @@ func TestVolumeAbsoluteSettingIsLocalOnlyWithMatchingProof(t *testing.T) {
 		} else if f.level.Load() != 55 {
 			t.Fatal("did not restore other speaker")
 		}
+	}
+}
+
+func TestVolumeAfterLongNativeStatusGap(t *testing.T) {
+	// The follower's last status was at 10:07:04.927. The next one came
+	// only at 10:09:14.039, immediately before the actual stop. During the
+	// silence a numeric request at 10:08:24 and a relative one at 10:08:32
+	// both changed the other rooms on dev.1.
+	now := time.Now()
+	snapshot := now.Add(-122 * time.Second)
+	t1 := playingGroup()
+	t1.id = "148345"
+	t1.followerID = t1.id
+	hb := &followerPlayback{id: t1.id, updated: now.Add(-79583 * time.Millisecond)}
+	track := func() musicTrack { return followerVolumeRoute(t1, hb, snapshot, now, false) }
+	if followerVolumeRoute(t1, hb, snapshot, now, true).id != "" {
+		t.Fatal("claimed speech with only stale state")
+	}
+	for _, tc := range []struct {
+		req, action   string
+		before, after int
+	}{{sampleRequest, "sound_set_level", 10, 20}, {sampleOther, "sound_quiter", 20, 10}} {
+		m, f := mockLuna(t, tc.after)
+		v := volumeGuard{level: tc.before}
+		d := volumeNotice{now, t1.group, t1.id, volumeFingerprint(tc.req)}
+		for _, row := range []string{strings.Replace(incomingDown, "sound_quiter", tc.action, 1), strings.NewReplacer("sound_quiter", tc.action, sampleRequest, tc.req).Replace(downRoute), levelEvent(tc.after/5, "voice", tc.req)} {
+			v.observe(volumeLine(now, row), now, track)
+		}
+		v.reconcile(context.Background(), now, proofsFor(), m, track, func() {})
+		if f.writes.Load() != 0 {
+			t.Fatal("changed without a peer claim")
+		}
+		v.reconcile(context.Background(), now, proofsFor(&d), m, track, func() {})
+		if f.level.Load() != int32(tc.before) || f.writes.Load() != 1 {
+			t.Fatal("lost correction after long playback", tc)
+		}
+	}
+	for _, latest := range []string{"", "another"} {
+		hb = &followerPlayback{id: latest, updated: now}
+		if track().id != "" {
+			t.Fatal("ignored stop or new stream")
+		}
+	}
+}
+
+func TestVolumeMixerLagAndButton(t *testing.T) {
+	for _, button := range []bool{false, true} {
+		now := time.Now()
+		m, f := mockLuna(t, 10)
+		v := volumeGuard{level: 10}
+		d := volumeNotice{now, playingGroup().group, "42", volumeFingerprint(sampleRequest)}
+		h := proofsFor(&d)
+		for _, row := range []string{incomingDown, downRoute, levelEvent(0, "voice", sampleRequest)} {
+			v.observe(volumeLine(now, row), now, playingGroup)
+		}
+		// SDK changed the output to 0; Luna still sees the preceding 10.
+		v.reconcile(context.Background(), now, h, m, playingGroup, func() {})
+		if f.writes.Load() != 0 {
+			t.Fatal("wrote before confirmation")
+		}
+		f.level.Store(0)
+		if button {
+			v.observe(volumeLine(now, levelEvent(0, "button", "")), now, playingGroup)
+		}
+		for range 2 {
+			v.reconcile(context.Background(), now, h, m, playingGroup, func() {})
+		}
+		if button && f.writes.Load() != 0 || !button && (f.writes.Load() != 1 || f.level.Load() != 10) {
+			t.Fatal(button, f.level.Load(), f.writes.Load())
+		}
+	}
+}
+
+func TestVolumeDeliveryResendsUnacknowledgedProof(t *testing.T) {
+	cfg := testGroupTLS(t)
+	members := []string{"127.0.0.87", "127.0.0.88"}
+	a := musicGroup{Self: members[0], Members: members, tls: cfg}
+	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(members[1]), Port: 18763})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.SetDeadline(time.Now().Add(2 * time.Second))
+	n := volumeNotice{time.Now(), playingGroup().group, "42", volumeFingerprint(sampleRequest)}
+	done := make(chan struct{})
+	go func() { defer close(done); a.announceLocal(context.Background(), n) }()
+	var history volumeHistory
+	for i := 0; i < 2; i++ {
+		raw, e := l.AcceptTCP()
+		if e != nil {
+			t.Fatal(e)
+		}
+		c := tls.Server(raw, cfg)
+		c.SetDeadline(time.Now().Add(time.Second))
+		msg, e := recvGroup(c, "local-volume")
+		if e != nil {
+			c.Close()
+			t.Fatal(e)
+		}
+		if msg.VolumeRequest != n.request || msg.Session != n.session || msg.Track != n.track {
+			c.Close()
+			t.Fatal("wrong proof")
+		}
+		history.remember(volumeNotice{n.at.Add(time.Duration(i) * 100 * time.Millisecond), msg.Session, msg.Track, msg.VolumeRequest})
+		if i == 1 {
+			msg.Op = "volume-received"
+			if err := sendGroup(c, msg); err != nil {
+				c.Close()
+				t.Fatal(err)
+			}
+		}
+		c.Close()
+	}
+	<-done
+	if !history.confirms(n.at, n) || history.confirms(n.at.Add(volumeWindow+time.Millisecond), n) {
+		t.Fatal("retry changed proof lifetime")
 	}
 }

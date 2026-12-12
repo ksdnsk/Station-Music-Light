@@ -139,6 +139,7 @@ func (g *musicGroup) serveOffers(parent context.Context, p fullPlayer) error {
 				if len(m.VolumeRequest) == 64 {
 					if _, err := hex.DecodeString(m.VolumeRequest); err == nil {
 						g.localVolume.remember(volumeNotice{time.Now(), m.Session, m.Track, m.VolumeRequest})
+						_ = sendGroup(c, groupMessage{Op: "volume-received", Session: m.Session, Track: m.Track, VolumeRequest: m.VolumeRequest})
 					}
 				}
 				return

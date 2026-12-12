@@ -154,6 +154,9 @@ func (v *volumeGuard) reconcile(ctx context.Context, now time.Time, proofs *volu
 	}
 	e := v.pending[len(v.pending)-1]
 	if !recent(now, e.at, volumeWindow) {
+		if e.request != "" {
+			log.Print("Full Music: remote volume kept (no timely match)")
+		}
 		v.pending = nil
 		return
 	}
@@ -172,30 +175,42 @@ func (v *volumeGuard) reconcile(ctx context.Context, now time.Time, proofs *volu
 		}
 		e.before = prev.before
 	}
-	// One attempt. A newer local button, voice event, slider, mute, pause,
-	// AirPlay takeover or route change invalidates this correction.
-	v.pending = nil
+	// The first GET can still expose the previous level. Re-read only
+	// while the request is fresh and the log still reports the same change.
+	// Never repeat a write or replace a new local level.
 	if e.before == e.after {
+		v.pending = nil
 		return
 	}
 	changed := v.changes
-	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	ctx, cancel := context.WithDeadline(ctx, e.at.Add(volumeWindow))
 	defer cancel()
 	actual, ok := mixer.level(ctx)
+	if (!ok || actual == e.before) && recent(time.Now(), e.at, 400*time.Millisecond) {
+		return
+	}
 	if !ok || actual != e.after {
+		v.pending = nil
+		log.Print("Full Music: remote volume kept (level not confirmed)")
 		return
 	}
 	drain()
+	if changed != v.changes {
+		return
+	}
+	v.pending = nil
 	t := track()
 	if t.group != e.session || t.id != e.track {
 		return
 	}
-	if changed != v.changes || v.level != e.after || !recent(time.Now(), e.at, volumeWindow) {
+	if v.level != e.after || !recent(time.Now(), e.at, volumeWindow) {
 		return
 	}
 	v.level = -1
 	if mixer.setLevel(ctx, e.before) {
 		log.Print("Full Music: local volume restored after forwarded voice command")
 		v.level = e.before
+	} else {
+		log.Print("Full Music: local volume restore not confirmed")
 	}
 }

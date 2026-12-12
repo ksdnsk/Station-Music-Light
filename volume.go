@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"log"
 	"net"
 	"net/netip"
 	"net/url"
@@ -65,6 +66,12 @@ type volumeHistory struct {
 func (h *volumeHistory) remember(n volumeNotice) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A retry after a lost acknowledgement cannot extend the claim.
+	for _, old := range h.entries {
+		if old.request == n.request && old.session == n.session && old.track == n.track {
+			return
+		}
+	}
 	h.entries[h.next] = n
 	h.next = (h.next + 1) % len(h.entries)
 }
@@ -85,7 +92,7 @@ func (h *volumeHistory) confirms(now time.Time, e volumeNotice) bool {
 // A notice does not change anything by itself. Each recipient must also see
 // the same incoming firmware directive and its own voice-sourced MEDIA change.
 func (g *musicGroup) announceLocal(ctx context.Context, n volumeNotice) {
-	ctx, cancel := context.WithTimeout(ctx, 450*time.Millisecond)
+	ctx, cancel := context.WithDeadline(ctx, n.at.Add(800*time.Millisecond))
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, host := range g.Members {
@@ -95,18 +102,30 @@ func (g *musicGroup) announceLocal(ctx context.Context, n volumeNotice) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			d := tls.Dialer{Config: g.tls, NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(g.Self)}}}
-			c, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(host, offerPort))
-			if err != nil {
-				return
+			if !g.deliverVolume(ctx, host, n) && ctx.Err() == nil && waitFor(ctx, 20*time.Millisecond) && !g.deliverVolume(ctx, host, n) {
+				log.Print("Full Music: local volume notice not acknowledged")
 			}
-			defer c.Close()
-			until, _ := ctx.Deadline()
-			c.SetDeadline(until)
-			_ = sendGroup(c, groupMessage{Op: "local-volume", Track: n.track, Session: n.session, VolumeRequest: n.request})
 		}()
 	}
 	wg.Wait()
+}
+
+func (g *musicGroup) deliverVolume(parent context.Context, host string, n volumeNotice) bool {
+	ctx, cancel := context.WithTimeout(parent, 400*time.Millisecond)
+	defer cancel()
+	d := tls.Dialer{Config: g.tls, NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(g.Self)}}}
+	c, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(host, offerPort))
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	until, _ := ctx.Deadline()
+	c.SetDeadline(until)
+	if sendGroup(c, groupMessage{Op: "local-volume", Track: n.track, Session: n.session, VolumeRequest: n.request}) != nil {
+		return false
+	}
+	ack, err := recvGroup(c, "volume-received")
+	return err == nil && ack.VolumeRequest == n.request && ack.Session == n.session && ack.Track == n.track
 }
 
 // Use the logical volume. Writing ALSA directly would make the next button
@@ -163,29 +182,44 @@ func (p fullPlayer) volumeTrack() musicTrack {
 	return t
 }
 
+// A running PCM and PLAYING snapshot are already required by volumeTrack.
+// A local cancellation still needs recent playback evidence. A peer correction
+// has independent, fresh evidence: incoming firmware route + matching MEDIA
+// change + authenticated notice for this request, session and song. During a
+// long song no follower status may be logged for over two minutes. Do not
+// expire that independent evidence, but always respect an explicit stop.
+func followerVolumeRoute(t musicTrack, last *followerPlayback, snapshot, now time.Time, claim bool) musicTrack {
+	if t.followerID == "" {
+		return t
+	}
+	if last != nil && !last.updated.Before(snapshot) && last.id != t.followerID {
+		return musicTrack{}
+	}
+	if !claim || (last != nil && last.live(t.followerID, now)) || recent(now, snapshot, 35*time.Second) {
+		return t
+	}
+	return musicTrack{}
+}
+
 func (g *musicGroup) watchVolume(ctx context.Context, p fullPlayer, path string) {
 	mixer, ok := p.art.volumeAPI.localMixer()
 	if !ok {
 		return
 	}
-	// A stale PLAYING snapshot plus a system chime isn't a running group.
-	// Read every heartbeat with the same cursor as the volume events; the
-	// last 64 KiB alone need not contain the latest (~15 s) heartbeat.
 	var heartbeat atomic.Pointer[followerPlayback]
-	track := func() musicTrack {
+	route := func(claim bool) musicTrack {
 		t := p.volumeTrack()
-		if t.followerID != "" {
-			follower := heartbeat.Load()
-			if follower == nil || !follower.live(t.followerID, time.Now()) {
-				info, err := os.Stat("/tmp/directiveSequencerState.proto")
-				if err != nil || !recent(time.Now(), info.ModTime(), 35*time.Second) || (follower != nil && !follower.updated.Before(info.ModTime())) {
-					return musicTrack{}
-				}
-			}
+		if t.followerID == "" {
+			return t
 		}
-		return t
+		info, err := os.Stat("/tmp/directiveSequencerState.proto")
+		if err != nil {
+			return musicTrack{}
+		}
+		return followerVolumeRoute(t, heartbeat.Load(), info.ModTime(), time.Now(), claim)
 	}
-	control := &volumeControl{mixer: mixer, track: track}
+	track := func() musicTrack { return route(false) }
+	control := &volumeControl{mixer: mixer, track: func() musicTrack { return route(true) }}
 	v := volumeGuard{since: time.Now(), level: -1}
 	var cursor logCursor
 	var sends sync.WaitGroup
