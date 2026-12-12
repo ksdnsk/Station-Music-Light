@@ -22,7 +22,7 @@ var transportCommands = func() map[string]string {
 	return commands
 }()
 
-func commandPhrase(text string) string {
+func normalizedWords(text string) string {
 	text = strings.ReplaceAll(text, "%", " процентов ")
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsNumber(r) {
@@ -30,7 +30,11 @@ func commandPhrase(text string) string {
 		}
 		return ' '
 	}, text)
-	return strings.TrimPrefix(strings.Join(strings.Fields(text), " "), "алиса ")
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func commandPhrase(text string) string {
+	return strings.TrimPrefix(normalizedWords(text), "алиса ")
 }
 
 func playbackIntent(text string) string {

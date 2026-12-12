@@ -633,3 +633,54 @@ func TestVolumeDeliveryResendsUnacknowledgedProof(t *testing.T) {
 		t.Fatal("retry changed proof lifetime")
 	}
 }
+
+func TestVolumeBaselineAfterLogGap(t *testing.T) {
+	// A plausible missing input from the partial 10 -> 0 trace. Losing
+	// the initial 10% event must not leave the old zero in memory forever.
+	for _, scenario := range []string{"missed initial level", "button during GET", "route during GET", "change pending"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, f := mockLuna(t, 10)
+			v := volumeGuard{level: 0}
+			input := func(msg string) { now := time.Now(); v.observe(volumeLine(now, msg), now, playingGroup) }
+			down := func() { input(incomingDown); input(downRoute); input(levelEvent(0, "voice", sampleRequest)) }
+			if scenario == "change pending" {
+				v.level = 10
+				down()
+				f.level.Store(0)
+			}
+			v.refreshLevel(context.Background(), m, func() {
+				switch scenario {
+				case "button during GET":
+					input(levelEvent(3, "button", ""))
+				case "route during GET":
+					input(incomingDown)
+				}
+			})
+			if scenario == "button during GET" {
+				if v.level != 15 {
+					t.Fatal("overwrote button")
+				}
+				return
+			}
+			if scenario == "route during GET" {
+				if v.level != 0 {
+					t.Fatal("raced incoming command")
+				}
+				return
+			}
+			if scenario == "change pending" {
+				if f.reads.Load() != 0 || len(v.pending) != 1 {
+					t.Fatal("queried during change")
+				}
+			} else {
+				f.level.Store(0)
+				down()
+			}
+			proof := volumeNotice{time.Now(), playingGroup().group, "42", volumeFingerprint(sampleRequest)}
+			v.reconcile(context.Background(), time.Now(), proofsFor(&proof), m, playingGroup, func() {})
+			if f.writes.Load() != 1 || f.level.Load() != 10 {
+				t.Fatal("did not restore confirmed baseline")
+			}
+		})
+	}
+}

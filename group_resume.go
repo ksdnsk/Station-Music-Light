@@ -9,6 +9,7 @@ import (
 const groupResumeWindow = 5 * time.Minute
 
 type resumeRequest struct {
+	song             songRef
 	at               time.Time
 	play, everywhere bool
 	scopedTrack      string // only for a typed redirect without a final phrase or a classifier decision
@@ -247,7 +248,7 @@ func (g *musicGroup) handleResume(ctx context.Context, p fullPlayer, t musicTrac
 		}
 		return err
 	}
-	err := p.replaceSelection(ctx, g.client, g.store, t, g, plan)
+	err := p.replaceSelection(ctx, g.client, g.store, t, g, plan, nil)
 	// The stock answer may arrive during a download started on an empty queue.
 	// Rebind once to that active selection if this very request is still current.
 	if current := g.stopped.Load(); t.quiet() && current != nil && current.mark == plan.saved.mark && p.state().id != "" && plan.current() {

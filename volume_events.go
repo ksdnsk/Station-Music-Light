@@ -25,7 +25,7 @@ type volumeEcho struct {
 	before, after int
 }
 type volumeGuard struct {
-	since                          time.Time
+	since, lastChange              time.Time
 	level                          int // -1 until synchronized
 	changes                        uint64
 	spot, remote, origin, incoming volumeIntent
@@ -95,6 +95,7 @@ func (v *volumeGuard) observe(line []byte, now time.Time, track func() musicTrac
 			return
 		}
 		v.changes++
+		v.lastChange = at
 		prior := v.pending
 		v.pending = nil
 		before := v.level
@@ -111,7 +112,15 @@ func (v *volumeGuard) observe(line []byte, now time.Time, track func() musicTrac
 			return
 		}
 		v.level = steps * 5
-		if x[2] != "voice" || before < 0 || before == v.level || !recent(at, incoming.at, 180*time.Millisecond) || incoming.request != volumeFingerprint(x[4]) {
+		if x[2] != "voice" || incoming.request == "" {
+			return
+		}
+		if !recent(at, incoming.at, 180*time.Millisecond) || incoming.request != volumeFingerprint(x[4]) {
+			log.Print("Full Music: remote volume kept (firmware request mismatch)")
+			return
+		}
+		if before < 0 || before == v.level {
+			log.Print("Full Music: remote volume kept (prior level unknown or equal)")
 			return
 		}
 		delta := v.level - before
@@ -120,6 +129,7 @@ func (v *volumeGuard) observe(line []byte, now time.Time, track func() musicTrac
 		}
 		t := track()
 		if t.group == "" || t.id == "" {
+			log.Print("Full Music: remote volume kept (no active route)")
 			return
 		}
 		if len(prior) > 0 {
@@ -146,6 +156,30 @@ func (v *volumeGuard) announce(now time.Time, intent *volumeIntent, track func()
 		return nil
 	}
 	return &volumeNotice{now, t.group, t.id, x.request}
+}
+
+// A local button or mixer change can fall in a gap when maind.log rotates.
+// Synchronize the baseline while the route is quiet, never by inferring a
+// value from a later voice event or from a different station.
+func (v *volumeGuard) refreshLevel(parent context.Context, mixer luna, drain func()) {
+	busy := func() bool {
+		now := time.Now()
+		return len(v.pending) != 0 || recent(now, v.incoming.at, volumeWindow) || recent(now, v.remote.at, volumeWindow) || recent(now, v.origin.at, volumeWindow) || recent(now, v.lastChange, volumeWindow)
+	}
+	if busy() {
+		return
+	}
+	changes, since := v.changes, v.since
+	ctx, cancel := context.WithTimeout(parent, 180*time.Millisecond)
+	defer cancel()
+	level, ok := mixer.level(ctx)
+	if !ok {
+		return
+	}
+	drain()
+	if !busy() && v.since == since && v.changes == changes {
+		v.level = level
+	}
 }
 
 func (v *volumeGuard) reconcile(ctx context.Context, now time.Time, proofs *volumeHistory, mixer luna, track func() musicTrack, drain func()) {
@@ -201,6 +235,7 @@ func (v *volumeGuard) reconcile(ctx context.Context, now time.Time, proofs *volu
 	v.pending = nil
 	t := track()
 	if t.group != e.session || t.id != e.track {
+		log.Print("Full Music: remote volume kept (route changed)")
 		return
 	}
 	if v.level != e.after || !recent(time.Now(), e.at, volumeWindow) {

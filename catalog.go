@@ -14,6 +14,9 @@ import (
 
 const catalogURL = "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json"
 
+const originalCatalog = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list_v2.json"
+
+var originalTrackURL = regexp.MustCompile(`^https://raw\.githubusercontent\.com/Hazzz895/FckCensorData/(refs/heads/main|main)/tracks/[0-9]+(\?v=[0-9]+)?$`)
 var numericID = regexp.MustCompile(`^[0-9]{1,16}$`)
 var publicTrackURL = regexp.MustCompile(`^https://raw\.githubusercontent\.com/fcensor-data/FkCensorData_[0-9]+/(refs/heads/main|main)/tracks/[0-9]+(\?v=[0-9]+)?$`)
 
@@ -35,6 +38,7 @@ type recording struct {
 type trackIndex map[string]recording
 type indexStore struct {
 	current atomic.Pointer[trackIndex]
+	names   atomic.Pointer[recoveryIndex]
 	mu      sync.Mutex
 	etag    string
 }
@@ -53,7 +57,7 @@ type storage struct {
 // list_v2 uses both bare IDs and objects, and explicit track mappings take
 // precedence over template entries. Only the project's public audio stores
 // are allowed, never arbitrary URLs or redirects supplied by an index.
-func (s storage) insert(index trackIndex, id string, raw json.RawMessage, explicit bool) {
+func (s storage) insert(index trackIndex, id string, raw json.RawMessage, explicit bool, allowed *regexp.Regexp) {
 	var e fileEntry
 	if len(raw) > 0 && raw[0] == '{' {
 		if json.Unmarshal(raw, &e) != nil {
@@ -87,39 +91,71 @@ func (s storage) insert(index trackIndex, id string, raw json.RawMessage, explic
 	if v := catalogID(e.Version); v != "" && !strings.Contains(address, "?") {
 		address += "?v=" + v
 	}
-	if publicTrackURL.MatchString(address) {
+	if allowed.MatchString(address) {
 		index[id] = recording{address, e.Duration}
 	}
 }
 func parseIndex(b []byte) (trackIndex, error) {
+	index, _, err := parseCatalog(b, false)
+	return index, err
+}
+
+// Keep the two sets of storage URLs disjoint. The supplemental catalog is
+// consulted only for a named, unavailable song missing from the primary one.
+func parseCatalog(b []byte, original bool) (trackIndex, recoveryIndex, error) {
 	var doc struct {
 		Sources []struct {
-			Versions json.RawMessage `json:"supportedVersions"`
-			Stores   []storage       `json:"tracksStorages"`
+			Versions json.RawMessage            `json:"supportedVersions"`
+			Tracks   map[string]json.RawMessage `json:"tracks"`
+			Stores   []storage                  `json:"tracksStorages"`
 		} `json:"sources"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	allowed := publicTrackURL
+	if original {
+		allowed = originalTrackURL
 	}
 	index := trackIndex{}
+	names := recoveryIndex{}
 	for i := len(doc.Sources) - 1; i >= 0; i-- {
 		s := doc.Sources[i]
-		if len(s.Versions) > 0 && string(s.Versions) != "null" && string(s.Versions) != "[]" {
+		switch string(s.Versions) {
+		case "", "null", "[]":
+		case `">0.0.0"`, `">=2.0.0"`:
+			if !original {
+				continue
+			}
+		default:
 			continue
 		}
 		for _, store := range s.Stores {
 			for id, v := range store.Tracks {
-				store.insert(index, id, v, true)
+				store.insert(index, id, v, true, allowed)
 			}
 			for _, v := range store.IDs {
-				store.insert(index, "", v, false)
+				store.insert(index, "", v, false, allowed)
+			}
+		}
+		if !original {
+			for id, data := range s.Tracks {
+				var song songTitle
+				if _, ok := index[id]; ok && virtualSong(id) && json.Unmarshal(data, &song) == nil {
+					names.add(id, song)
+				}
 			}
 		}
 	}
 	if len(index) == 0 {
-		return nil, fmt.Errorf("no supported recordings in index")
+		return nil, nil, fmt.Errorf("no supported recordings in index")
 	}
-	return index, nil
+	if !original {
+		for id, song := range unavailableTitles {
+			names.add(id, song)
+		}
+	}
+	return index, names, nil
 }
 func publicGet(ctx context.Context, client *http.Client, address string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
@@ -145,6 +181,7 @@ func (s *indexStore) update(ctx context.Context, c *http.Client) (index *trackIn
 	defer func() {
 		if err != nil {
 			s.current.Store(nil)
+			s.names.Store(nil)
 			s.etag = ""
 		}
 	}()
@@ -170,12 +207,13 @@ func (s *indexStore) update(ctx context.Context, c *http.Client) (index *trackIn
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := parseIndex(b)
+	parsed, names, err := parseCatalog(b, false)
 	if err != nil {
 		return nil, err
 	}
 	s.etag = r.Header.Get("ETag")
 	s.current.Store(&parsed)
+	s.names.Store(&names)
 	return &parsed, nil
 }
 func (s *indexStore) refresh(ctx context.Context, c *http.Client) {

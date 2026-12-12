@@ -30,7 +30,7 @@ func fullMusicEnabled() bool {
 // Unlink the temporary file immediately. No persistent audio cache, even if
 // Luna kills a plugin mid-download. Keep space available for the firmware.
 func downloadRecording(ctx context.Context, c *http.Client, rec recording) (*os.File, error) {
-	if !publicTrackURL.MatchString(rec.url) {
+	if !publicTrackURL.MatchString(rec.url) && !originalTrackURL.MatchString(rec.url) {
 		return nil, fmt.Errorf("unsupported audio store")
 	}
 	resp, err := publicGet(ctx, c, rec.url)

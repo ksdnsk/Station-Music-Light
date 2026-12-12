@@ -266,10 +266,10 @@ func (g *musicGroup) watchVolume(ctx context.Context, p fullPlayer, path string)
 		if level, changed := control.apply(ctx, time.Now(), drain); changed {
 			v.level = level
 		}
-		if v.level < 0 && !now.Before(refresh) {
+		if !now.Before(refresh) {
 			refresh = now.Add(3 * time.Second)
-			if level, ok := mixer.level(ctx); ok {
-				v.level = level
+			if v.level < 0 || track().group != "" {
+				v.refreshLevel(ctx, mixer, drain)
 			}
 		}
 		if !waitFor(ctx, 50*time.Millisecond) {

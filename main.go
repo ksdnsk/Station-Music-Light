@@ -58,6 +58,7 @@ func (l luna) request(ctx context.Context, method, path string, body, out any) e
 }
 
 func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interrupts *atomic.Uint64, art *nativeArtwork) {
+	var lastTitleRequest string
 	for ctx.Err() == nil {
 		var e struct {
 			Phase      string `json:"phase"`
@@ -86,7 +87,19 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 					art.stopAt.Store(at.UnixNano())
 				}
 				// A new title supersedes the last play even when the song ID is unchanged.
-				art.lastSpeech.Store(&resumeRequest{at: at, play: play, everywhere: intent == "play-everywhere", spotter: local})
+				req := &resumeRequest{at: at, play: play, everywhere: intent == "play-everywhere", spotter: local}
+				if intent == "" && !local && e.RequestID != "" {
+					digest := sessionFingerprint(e.RequestID)
+					// A final transcript can recur when Alice changes phase.
+					// Still process that phase, but never re-arm a consumed song.
+					if digest != lastTitleRequest {
+						lastTitleRequest = digest
+						req.song = art.requestedSong(e.Transcript)
+						art.lastSpeech.Store(req)
+					}
+				} else {
+					art.lastSpeech.Store(req)
+				}
 			}
 			if intent != "" && art.replacement.Load() != nil {
 				log.Printf("Full Music: replacement control: action=%s local=%t", intent, local)
@@ -186,10 +199,10 @@ func run(ctx context.Context, l luna) {
 	var workers sync.WaitGroup
 	defer workers.Wait()
 
-	var idleUntil atomic.Int64
+	idleUntil := &art.speechIdleUntil
 	var interrupts atomic.Uint64
 	workers.Add(1)
-	go func() { defer workers.Done(); observeSpeech(ctx, l, &idleUntil, &interrupts, &art) }()
+	go func() { defer workers.Done(); observeSpeech(ctx, l, idleUntil, &interrupts, &art) }()
 	ready := make(chan mediaCapabilities, 1)
 	workers.Add(1)
 	go func() { defer workers.Done(); runMedia(ctx, &art, &interrupts, ready) }()
