@@ -111,14 +111,14 @@ func parseCatalog(b []byte, original bool) (trackIndex, recoveryIndex, error) {
 		} `json:"sources"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, nil, err
+		return nil, recoveryIndex{}, err
 	}
 	allowed := publicTrackURL
 	if original {
 		allowed = originalTrackURL
 	}
 	index := trackIndex{}
-	names := recoveryIndex{}
+	names := newRecoveryIndex()
 	for i := len(doc.Sources) - 1; i >= 0; i-- {
 		s := doc.Sources[i]
 		switch string(s.Versions) {
@@ -148,7 +148,7 @@ func parseCatalog(b []byte, original bool) (trackIndex, recoveryIndex, error) {
 		}
 	}
 	if len(index) == 0 {
-		return nil, nil, fmt.Errorf("no supported recordings in index")
+		return nil, recoveryIndex{}, fmt.Errorf("no supported recordings in index")
 	}
 	if !original {
 		for id, song := range unavailableTitles {

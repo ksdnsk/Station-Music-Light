@@ -291,6 +291,7 @@ func (g *musicGroup) receive(ctx context.Context, p fullPlayer, t musicTrack, c 
 	g.previousFollower = t
 	g.stopped.Store(nil)
 	g.resumePolicy.source = t
+	g.resumePolicy.sourceRevision = prep.Revision
 	var n int64
 	if native != nil {
 		p.art.renderingNative.Store(true)

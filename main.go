@@ -88,13 +88,21 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 				}
 				// A new title supersedes the last play even when the song ID is unchanged.
 				req := &resumeRequest{at: at, play: play, everywhere: intent == "play-everywhere", spotter: local}
-				if intent == "" && !local && e.RequestID != "" {
-					digest := sessionFingerprint(e.RequestID)
-					// A final transcript can recur when Alice changes phase.
-					// Still process that phase, but never re-arm a consumed song.
-					if digest != lastTitleRequest {
+				if intent == "" && !local {
+					digest := sessionFingerprint(strings.ToLower(e.RequestID))
+					// A final transcript can recur on a state change. Older
+					// firmware may omit the ID: never start an idle song then;
+					// an active edition still requires both matching SDK routes.
+					if digest == "" || digest != lastTitleRequest {
 						lastTitleRequest = digest
-						req.song = art.requestedSong(e.Transcript)
+						if store := art.library.Load(); store != nil {
+							if names := store.names.Load(); names != nil {
+								req.edition = names.preferred(e.Transcript, digest)
+								if digest != "" && art.replacement.Load() == nil {
+									req.song = names.match(e.Transcript)
+								}
+							}
+						}
 						art.lastSpeech.Store(req)
 					}
 				} else {

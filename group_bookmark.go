@@ -5,6 +5,7 @@ import "time"
 // A frozen position in the replacement, independent of Quasar's paused queue.
 // A fresh request for the same title must not be mistaken for "continue".
 type groupBookmark struct {
+	queueID, cover string // alternate still in the paused local queue, and full cover
 	id             string
 	at             time.Time
 	offset, native time.Duration

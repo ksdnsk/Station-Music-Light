@@ -9,6 +9,7 @@ import (
 const groupResumeWindow = 5 * time.Minute
 
 type resumeRequest struct {
+	edition          *editionRequest
 	song             songRef
 	at               time.Time
 	play, everywhere bool
@@ -63,6 +64,7 @@ type groupResumePolicy struct {
 	pause                pausedRequest
 	previous             musicTrack
 	source               musicTrack // last actual follower stream, for rooms which didn't issue stop
+	sourceRevision       string     // pinned by the authenticated prepare message
 	localChoice, handled time.Time
 }
 
@@ -120,13 +122,18 @@ func (r *groupResumePolicy) choose(ctx context.Context, g *musicGroup, t musicTr
 	}
 	saved := g.stopped.Load()
 	if saved == nil && r.source.followerID != "" && g.store != nil {
-		if index := g.store.current.Load(); index != nil {
-			if rec, ok := (*index)[r.source.followerID]; ok {
-				rev := recordingRevision(rec)
-				if mark, ok := g.fetchPosition(ctx, r.source, r.source.followerID, rev); ok {
-					saved = &stoppedRecording{mark, rev}
-					g.stopped.Store(saved)
+		rev := r.sourceRevision
+		if rev == "" {
+			if index := g.store.current.Load(); index != nil {
+				if rec, ok := (*index)[r.source.followerID]; ok {
+					rev = recordingRevision(rec)
 				}
+			}
+		}
+		if rev != "" {
+			if mark, ok := g.fetchPosition(ctx, r.source, r.source.followerID, rev); ok {
+				saved = &stoppedRecording{mark, rev}
+				g.stopped.Store(saved)
 			}
 		}
 	}
@@ -154,6 +161,8 @@ func (r *groupResumePolicy) choose(ctx context.Context, g *musicGroup, t musicTr
 		track.cover = t.cover
 	} else if r.source.followerID == track.id {
 		track.cover = r.source.cover
+	} else {
+		track.cover = saved.mark.cover
 	}
 	return &groupReturn{saved: *saved, selected: t, track: track}
 }

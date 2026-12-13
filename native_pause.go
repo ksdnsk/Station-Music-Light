@@ -67,7 +67,7 @@ func quasarPause(parent context.Context, allowed func() bool) error {
 	if !allowed() {
 		cancel()
 		<-done
-		return errors.New("selection changed before pause")
+		return errMusicSuperseded
 	}
 	if _, err = io.WriteString(stdin, "o\n"); err == nil {
 		until := time.Now().Add(900 * time.Millisecond)

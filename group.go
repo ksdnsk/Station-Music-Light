@@ -301,6 +301,9 @@ func (g *musicGroup) leadPaused(ctx context.Context, p fullPlayer, t musicTrack,
 		nativeOffset := pos
 		if returning != nil {
 			pos, source = returning.saved.mark.offset, "stopped replacement"
+			if returning.saved.mark.id == "" {
+				source = "new voice selection"
+			}
 		} else {
 			resumeAt := mark.resumeIntent(t, p.art, observed)
 			pos, source = mark.handoff(t, resumeAt, time.Now(), pos, source)
@@ -431,6 +434,7 @@ func (g *musicGroup) leadPaused(ctx context.Context, p fullPlayer, t musicTrack,
 		}
 		started = time.Now()
 		g.resumePolicy.source = musicTrack{}
+		g.resumePolicy.sourceRevision = ""
 		g.stopped.Store(nil)
 		log.Printf("Full Music: group track %s: %d stations, offset %d ms (%s)", t.id, len(peers)+1, pos.Milliseconds(), source)
 		// Do not make network delivery wait for the leader's hardware clock.
@@ -489,7 +493,7 @@ func (g *musicGroup) leadPaused(ctx context.Context, p fullPlayer, t musicTrack,
 		if stopped := time.Unix(0, p.art.stopAt.Load()); !stopped.Before(start) && n > 0 && ctx.Err() == nil {
 			offset := pos + min(stopped.Sub(start), pcmDuration(n))
 			if offset+time.Second < duration {
-				g.bookmark = groupBookmark{id: t.id, at: stopped, offset: offset, native: nativeOffset, session: t.group}
+				g.bookmark = groupBookmark{id: t.id, at: stopped, offset: offset, native: nativeOffset, session: t.group, cover: t.cover}
 				g.stopped.Store(&stoppedRecording{mark: g.bookmark, revision: recordingRevision(g.cachedRecording)})
 				log.Printf("Full Music: group stop at %d ms", offset.Milliseconds())
 			}

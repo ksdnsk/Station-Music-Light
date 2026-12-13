@@ -34,7 +34,12 @@ func virtualSong(id string) bool {
 }
 
 type songRef struct{ id, key string } // generated catalog key, never the received transcript
-type recoveryIndex map[string]songRef
+type recoveryIndex struct {
+	phrases   map[string]songRef
+	originals editionBook
+}
+
+func newRecoveryIndex() recoveryIndex { return recoveryIndex{make(map[string]songRef), editionBook{}} }
 
 func songWords(s string) string {
 	return strings.ReplaceAll(normalizedWords(s), "ё", "е")
@@ -46,6 +51,7 @@ func (idx recoveryIndex) add(id string, song songTitle) {
 	if !numericID.MatchString(id) || len(song.Title) > 240 || len(song.Version) > 120 || len(song.Artists) > 8 || strings.Contains(song.Title, "*") {
 		return
 	}
+	idx.originals.add(id, song)
 	title := songWords(song.Title)
 	if title == "" {
 		return
@@ -72,50 +78,44 @@ func (idx recoveryIndex) add(id string, song songTitle) {
 		artists = append(artists, strings.Join(artists, " и "))
 	}
 	for _, artist := range artists {
-		for _, key := range []string{artist + " " + title, title + " " + artist, title + " от " + artist, title + " группы " + artist} {
-			if prev, seen := idx[key]; seen && prev.id != id {
-				idx[key] = songRef{} // ambiguity is sticky regardless of iteration order
+		for _, key := range []string{artist + " " + title, title + " " + artist, title + " от " + artist, title + " группы " + artist, title + " исполнителя " + artist} {
+			if prev, seen := idx.phrases[key]; seen && prev.id != id {
+				idx.phrases[key] = songRef{} // ambiguity is sticky regardless of iteration order
 			} else {
-				idx[key] = songRef{id, key}
+				idx.phrases[key] = songRef{id, key}
 			}
 		}
 	}
 }
 
-func (a *nativeArtwork) requestedSong(text string) songRef {
-	if store := a.library.Load(); store != nil && a.replacement.Load() == nil {
-		if names := store.names.Load(); names != nil {
-			return names.match(text)
+func (idx recoveryIndex) match(text string) songRef {
+	query := titleQuery(text)
+	if ref, ok := idx.phrases[query]; ok {
+		return ref
+	}
+	for _, filler := range []string{" песня ", " песню ", " трек ", " композиция "} {
+		if a, b, ok := strings.Cut(query, filler); ok {
+			if ref, found := idx.phrases[a+" "+b]; found {
+				return ref
+			}
 		}
 	}
 	return songRef{}
 }
 
-func (idx recoveryIndex) match(text string) songRef {
-	phrase := strings.TrimPrefix(songWords(text), "алиса ")
-	verb, query, ok := strings.Cut(phrase, " ")
-	if !ok || (verb != "включи" && verb != "поставь" && verb != "сыграй") {
-		return songRef{}
-	}
-	query = strings.TrimSuffix(query, " пожалуйста")
-	for _, prefix := range []string{"песню ", "трек ", "композицию "} {
-		if rest, ok := strings.CutPrefix(query, prefix); ok {
-			query = rest
-			break
-		}
-	}
-	return idx[query]
+// Recheck the numeric identity and availability for both sides of a handoff.
+type publicTitle struct {
+	songTitle
+	available bool
 }
 
-// The embedded names are hints only. Recheck availability and identity
-// with a public numeric ID, and reject a missing flag or a different edition.
-func verifySong(ctx context.Context, c *http.Client, ref songRef) (string, bool) {
-	if !numericID.MatchString(ref.id) {
-		return "", false
+func publicSong(ctx context.Context, c *http.Client, id string) (publicTitle, bool) {
+	if !numericID.MatchString(id) {
+		return publicTitle{}, false
 	}
-	r, err := publicGet(ctx, c, "https://api.music.yandex.net/tracks/"+ref.id)
+	r, err := publicGet(ctx, c, "https://api.music.yandex.net/tracks/"+id)
 	if err != nil {
-		return "", false
+		return publicTitle{}, false
 	}
 	defer r.Body.Close()
 	b, err := readAllLimited(r.Body, 128<<10)
@@ -128,15 +128,22 @@ func verifySong(ctx context.Context, c *http.Client, ref songRef) (string, bool)
 		}
 	}
 	if err != nil || json.Unmarshal(b, &doc) != nil || len(doc.Result) != 1 {
-		return "", false
+		return publicTitle{}, false
 	}
 	t := doc.Result[0]
-	if catalogID(t.ID) != ref.id || t.Type != "music" || t.Available == nil || *t.Available {
+	if catalogID(t.ID) != id || t.Type != "music" || t.Available == nil {
+		return publicTitle{}, false
+	}
+	return publicTitle{t.songTitle, *t.Available}, true
+}
+func verifySong(ctx context.Context, c *http.Client, ref songRef) (string, bool) {
+	t, ok := publicSong(ctx, c, ref.id)
+	if !ok || t.available {
 		return "", false
 	}
-	idx := recoveryIndex{}
+	idx := newRecoveryIndex()
 	idx.add(ref.id, t.songTitle)
-	return coverAddress(t.Cover), idx[ref.key] == ref
+	return coverAddress(t.Cover), idx.phrases[ref.key] == ref
 }
 
 func originalRecording(ctx context.Context, c *http.Client, id string) recording {
@@ -174,6 +181,9 @@ func (g *recoveryGate) ready(art *nativeArtwork, t musicTrack, now time.Time, id
 }
 
 type recoveryPlan struct {
+	source        musicTrack // actual alternate edition, empty for an idle fallback
+	deadline      time.Time
+	resume        groupBookmark
 	index         *trackIndex
 	recording     recording
 	current, idle func() bool
@@ -195,7 +205,7 @@ func (p fullPlayer) recoverSong(ctx context.Context, c *http.Client, store *inde
 	index, err := store.update(lookup, c)
 	names := store.names.Load()
 	ref := req.song
-	if err != nil || names == nil || ref.id == "" || (*names)[ref.key] != ref || !current() {
+	if err != nil || names == nil || ref.id == "" || names.phrases[ref.key] != ref || !current() {
 		return nil
 	}
 	rec := (*index)[ref.id]

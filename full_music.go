@@ -24,6 +24,7 @@ func runFullMusic(ctx context.Context, art *nativeArtwork, interrupts *atomic.Ui
 	art.library.Store(&store)
 	defer art.library.Store(nil)
 	var recovery recoveryGate
+	var editions editionGate
 	done := make(chan struct{})
 	go func() { defer close(done); store.refresh(ctx, client) }()
 	defer func() { <-done }()
@@ -66,6 +67,17 @@ func runFullMusic(ctx context.Context, art *nativeArtwork, interrupts *atomic.Ui
 			if !group.use.TryLock() {
 				continue
 			}
+			editionHandled, editionErr := editions.try(ctx, p, client, &store, group, t, groupLog)
+			if editions.consumed.After(recovery.consumed) {
+				recovery.consumed = editions.consumed
+			}
+			if editionHandled {
+				group.use.Unlock()
+				if editionErr != nil && ctx.Err() == nil {
+					log.Printf("Full Music: full edition: %v", editionErr)
+				}
+				continue
+			}
 			if request := recovery.ready(p.art, t, time.Now(), groupQuiet); request != nil {
 				err := p.recoverSong(ctx, client, &store, group, request, groupQuiet)
 				group.use.Unlock()
@@ -97,6 +109,13 @@ func runFullMusic(ctx context.Context, art *nativeArtwork, interrupts *atomic.Ui
 				continue
 			}
 			group.previousStale = musicTrack{}
+			if resumed, err := group.resumeEdition(ctx, p, client, &store, t, groupLog); resumed {
+				group.use.Unlock()
+				if err != nil && ctx.Err() == nil {
+					log.Printf("Full Music: resume edition: %v", err)
+				}
+				continue
+			}
 			group.expireRecording(t, time.Now())
 			prev := group.previousFollower
 			if (t.id != "" && t.id != prev.followerID) || (t.followerID != "" && (t.followerID != prev.followerID || t.group != prev.group || t.leader != prev.leader)) {
@@ -163,6 +182,9 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	}
 	matches := func(current musicTrack) bool {
 		if recovered != nil {
+			if recovered.source.id != "" {
+				return sameEditionSource(current, recovered.source) && recovered.current()
+			}
 			return current.quiet() && recovered.current()
 		}
 		if returning != nil && selected.quiet() {
@@ -188,17 +210,21 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		return nil
 	}
 	rec, ok := (*index)[t.id]
+	if returning != nil && !ok {
+		rec = resumeRecording(ctx, c, *index, t.id)
+		ok = rec.url != ""
+	}
 	if recovered != nil {
 		rec, ok = recovered.recording, index == recovered.index
 	}
 	if !ok || !matches(p.state()) || (returning != nil && recordingRevision(rec) != returning.saved.revision) {
 		return nil
 	}
-	if group != nil && group.bookmark.id == t.id && (group.cachedRecording != rec || (t.group == "" && group.bookmark.session == "" && !group.bookmark.solo)) {
+	if recovered == nil && group != nil && group.bookmark.id == t.id && (group.cachedRecording != rec || (t.group == "" && group.bookmark.session == "" && !group.bookmark.solo)) {
 		group.bookmark = groupBookmark{}
 		group.forgetRecording()
 	}
-	if returning == nil && group != nil && group.previousFollower.followerID == t.id {
+	if recovered == nil && returning == nil && group != nil && group.previousFollower.followerID == t.id {
 		if b, ok := group.previousPosition(ctx, t, rec); ok {
 			if group.cachedRecording != rec {
 				group.forgetRecording()
@@ -212,8 +238,10 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	lifetime, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watch, stopWatch := context.WithCancel(lifetime)
-	defer stopWatch()
 	watchDone := make(chan struct{})
+	// The edition guard owns a log cursor. Join the selection watcher on all
+	// exits (including a failed fetch) before the next request can reuse it.
+	defer func() { stopWatch(); <-watchDone }()
 	go func() {
 		defer close(watchDone)
 		for waitFor(watch, 250*time.Millisecond) {
@@ -303,7 +331,10 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	valid := func() bool {
 		latest := store.current.Load()
 		if recovered != nil {
-			return latest == recovered.index && p.interrupts.Load() == generation && recovered.current()
+			return (recovered.deadline.IsZero() || time.Now().Before(recovered.deadline)) && latest == recovered.index && p.interrupts.Load() == generation && recovered.current()
+		}
+		if returning != nil && originalTrackURL.MatchString(rec.url) {
+			return latest == index && p.interrupts.Load() == generation
 		}
 		return latest != nil && (*latest)[t.id] == rec && p.interrupts.Load() == generation
 	}
@@ -323,6 +354,15 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	}
 	requested := time.Now()
 	beforePause := func() bool { requested = time.Now(); return valid() && p.state().group == t.group }
+	if recovered != nil && recovered.source.group != "" {
+		// The authenticated offer keeps the actual native queue ID separate
+		// from the original sent to all rooms. A new request starts at zero.
+		redirect := &groupReturn{track: t, selected: recovered.source, current: recovered.current}
+		allowed := func() bool { return valid() && sameEditionSource(p.state(), recovered.source) }
+		group.forgetRecording()
+		group.cachedRecording = rec
+		return group.leadPaused(ctx, p, t, d, f, observed, duration, allowed, false, nil, redirect)
+	}
 	if t.group != "" {
 		group.cachedRecording = rec
 		return group.lead(ctx, p, t, d, f, observed, duration, beforePause)
@@ -335,11 +375,22 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		p.art.promotionCover.Store(nil)
 	}()
 	playSoloTrack := func(session context.Context) error {
+		if recovered != nil && recovered.source.id != "" {
+			if !recovered.current() {
+				return errMusicSuperseded
+			}
+			group.resumePolicy.localChoice = time.Now()
+			group.forgetRecording()
+			group.cachedRecording = rec
+			group.bookmark = groupBookmark{}
+		}
 		offset, source := time.Duration(0), "new voice selection"
 		if recovered == nil {
 			offset, source = handoffPosition(t.id, observed, requested)
 		}
-		if group != nil {
+		if recovered != nil && recovered.resume.solo {
+			offset, source = recovered.resume.offset, "stopped replacement"
+		} else if group != nil && recovered == nil {
 			resumeAt := group.bookmark.resumeIntent(t, p.art, observed)
 			offset, source = group.bookmark.handoff(t, resumeAt, time.Now(), offset, source)
 			group.bookmark = groupBookmark{}
@@ -418,6 +469,9 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 				}
 				if !stopped.Before(requested) {
 					group.bookmark = groupBookmark{id: t.id, at: stopped, offset: offset + played, native: offset, solo: true}
+					if recovered != nil {
+						group.bookmark.queueID, group.bookmark.cover = recovered.source.id, t.cover
+					}
 					log.Printf("Full Music: solo stop at %d ms", group.bookmark.offset.Milliseconds())
 				}
 			}
@@ -427,7 +481,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		}
 		return err
 	}
-	if recovered != nil {
+	if recovered != nil && recovered.source.id == "" {
 		// No paused native selection belongs to this request. Never pause,
 		// advance or resume the owner's dormant queue, even on output error.
 		if !valid() || !p.state().quiet() || !recovered.idle() {
@@ -436,7 +490,13 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		recovered.started()
 		return p.renderPaused(ctx, t, generation, false, playSoloTrack)
 	}
-	soloResult := p.takeOver(ctx, t, beforePause, playSoloTrack)
+	var soloResult error
+	if recovered != nil {
+		allowed := func() bool { return valid() && sameEditionSource(p.state(), recovered.source) }
+		soloResult = p.takeOverSelection(ctx, recovered.source, t, allowed, playSoloTrack)
+	} else {
+		soloResult = p.takeOver(ctx, t, beforePause, playSoloTrack)
+	}
 	if group == nil || !group.bookmark.promotion || !p.state().quiet() || ctx.Err() != nil {
 		return soloResult
 	}
@@ -452,7 +512,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	rev := p.interrupts.Load()
 	stillSelected := func() bool {
 		idx := store.current.Load()
-		return ctx.Err() == nil && idx != nil && (*idx)[t.id] == rec && p.interrupts.Load() == rev && p.state().quiet() && p.art.stopAt.Load() < routeAt.UnixNano()
+		return ctx.Err() == nil && idx != nil && ((*idx)[t.id] == rec || recovered != nil && idx == recovered.index) && p.interrupts.Load() == rev && p.state().quiet() && p.art.stopAt.Load() < routeAt.UnixNano()
 	}
 	if !stillSelected() {
 		return soloResult
@@ -476,6 +536,9 @@ func (p fullPlayer) takeOverSelection(ctx context.Context, native, t musicTrack,
 	generation := p.interrupts.Load()
 	selected := func() bool { return valid() && p.state().id == native.id }
 	if err := p.command(ctx, "пауза", selected); err != nil {
+		if errors.Is(err, errMusicSuperseded) {
+			return nil
+		}
 		return err
 	}
 	deadline := time.Now().Add(5 * time.Second)

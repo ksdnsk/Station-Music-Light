@@ -31,6 +31,9 @@ func (c *logCursor) read(path string, visit func([]byte)) bool {
 // A reader may stop before a newly appended line. Save only its offset,
 // never a copy of the firmware log or the request payload.
 func (c *logCursor) readWhile(path string, visit func([]byte) bool) bool {
+	return c.readWindow(path, 64<<10, visit)
+}
+func (c *logCursor) readWindow(path string, maxRead int64, visit func([]byte) bool) bool {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return false
@@ -47,7 +50,6 @@ func (c *logCursor) readWhile(path string, visit func([]byte) bool) bool {
 	if c.offset == info.Size() {
 		return true
 	}
-	const maxRead = 64 << 10
 	start := max(c.offset, info.Size()-maxRead)
 	b, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
 	if err != nil {

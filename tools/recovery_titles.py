@@ -26,7 +26,7 @@ def track_ids():
     return sorted(i for i in ids if i.isascii() and i.isdecimal() and len(i) < 12)
 
 
-def unavailable(ids):
+def metadata(ids):
     for start in range(0, len(ids), 100):
         batch = ids[start:start + 100]
         query = urlencode({'track-ids': ','.join(batch)})
@@ -34,7 +34,7 @@ def unavailable(ids):
         if sorted(str(row['id']) for row in result) != batch:
             raise ValueError('incomplete metadata response')
         for row in result:
-            if row.get('available') is False and row.get('type') == 'music':
+            if isinstance(row.get('available'), bool) and row.get('type') == 'music':
                 yield str(row['id']), row
 
 
@@ -52,5 +52,23 @@ def write_titles(tracks, output):
     output.write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
 
 
+def write_catalog(tracks, root):
+    # Available tracks are candidates only when the player selected another
+    # edition. Do not start them on an empty queue. Keep this table compact.
+    lines = []
+    for key, row in sorted(tracks.items()):
+        if not row['available'] or not row['artists'] or not row['title']:
+            continue
+        fields = [key, row['title'], row.get('version') or '', *(a['name'] for a in row['artists'])]
+        if any('\t' in f or '\r' in f or '\n' in f for f in fields):
+            raise ValueError('invalid metadata field')
+        lines.append('\t'.join(fields))
+    if not lines:
+        raise ValueError('no public track names')
+    write_titles(((key, row) for key, row in tracks.items() if not row['available']),
+                 root / 'recovery_titles.json')
+    (root / 'edition_titles.tsv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
 if __name__ == '__main__':
-    write_titles(unavailable(track_ids()), Path(__file__).resolve().parents[1] / 'recovery_titles.json')
+    write_catalog(dict(metadata(track_ids())), Path(__file__).resolve().parents[1])
