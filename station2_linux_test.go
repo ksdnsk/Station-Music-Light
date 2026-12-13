@@ -103,3 +103,45 @@ func TestMusicGapKeepsLogoAndYieldsToFirmware(t *testing.T) {
 		t.Fatal("overwrote a stock white indication")
 	}
 }
+
+func TestStation2PCMLeavesFirmwareLogoAlone(t *testing.T) {
+	for _, depth := range []int{3, 4} {
+		file, err := os.CreateTemp(t.TempDir(), "fb0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fb := &framebufferLED{file: file, bytesPerPixel: depth}
+		t.Cleanup(func() { _ = fb.Close() })
+		logo := station2PanelLEDs * depth
+		frame := make([]byte, station2LEDs*depth)
+		frame[logo] = 80
+		if _, err = file.WriteAt(frame, 0); err != nil {
+			t.Fatal(err)
+		}
+		colors := make([]string, station2LEDs)
+		ctx := context.Background()
+		for i, color := range []string{"#800000", "#008000"} {
+			for j := range colors {
+				colors[j] = color
+			}
+			if err = fb.Colors(ctx, colors); err != nil {
+				t.Fatal(err)
+			}
+			got, e := fb.currentFrame()
+			if e != nil || got[i] != 128 || !bytes.Equal(got[logo:], frame[logo:]) {
+				t.Fatal("wrong panel or changed logo", depth, e)
+			}
+			frame[logo]++
+			if _, err = file.WriteAt(frame[logo:], int64(logo)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = fb.Release(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got, e := fb.currentFrame()
+		if e != nil || !bytes.Equal(got, frame) {
+			t.Fatal("did not release only the panel", depth, e)
+		}
+	}
+}

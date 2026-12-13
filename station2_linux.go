@@ -147,9 +147,16 @@ func (f *framebufferLED) Colors(_ context.Context, colors []string) error {
 	if err != nil {
 		return err
 	}
-	if (f.lastFrame == nil || !bytes.HasPrefix(current, f.lastFrame)) && len(bytes.Trim(current, "\x00")) != 0 {
+	// The firmware may animate just the five logo LEDs. Keep using the
+	// whole frame when free, but yield the logo independently of the panel.
+	panel := station2PanelLEDs * f.bytesPerPixel
+	main := current[:panel]
+	if !bytes.HasPrefix(f.lastFrame, main) && len(bytes.Trim(main, "\x00")) != 0 {
 		f.lastFrame = nil
 		return errFramebufferBusy
+	}
+	if !bytes.Equal(current, f.lastFrame) && (f.lastFrame != nil || len(bytes.Trim(current[panel:], "\x00")) != 0) {
+		current, pixels = main, pixels[:panel]
 	}
 	if !bytes.Equal(current, pixels) {
 		if err := f.writePixels(pixels); err != nil {

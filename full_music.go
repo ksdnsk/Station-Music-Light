@@ -211,7 +211,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	}
 	rec, ok := (*index)[t.id]
 	if returning != nil && !ok {
-		rec = resumeRecording(ctx, c, *index, t.id)
+		rec = pinnedRecording(ctx, c, *index, t.id)
 		ok = rec.url != ""
 	}
 	if recovered != nil {

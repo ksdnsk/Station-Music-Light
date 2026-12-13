@@ -137,6 +137,41 @@ func (g *musicGroup) follow(ctx context.Context, p fullPlayer, t musicTrack) {
 		log.Printf("Full Music: group follower %s: %v", t.followerID, err)
 	}
 }
+
+// Station 2 needs the same file as the leader to run its music renderer.
+// A supplemental lookup and the MP3 share the normal download budget:
+// the group is already waiting for this output to become ready.
+func (g *musicGroup) followerFile(ctx context.Context, id string, prep groupMessage) (*os.File, error) {
+	index := g.store.current.Load()
+	if index == nil || len(prep.Revision) != 64 {
+		return nil, errors.New("missing catalog or revision")
+	}
+	lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rec := pinnedRecording(lookup, g.client, *index, id)
+	if rec.url == "" || recordingRevision(rec) != prep.Revision {
+		return nil, errors.New("recording revision unavailable")
+	}
+	f := g.cached
+	if f == nil || g.cachedRecording != rec {
+		if g.client == nil {
+			return nil, errors.New("no recording client")
+		}
+		var err error
+		f, err = downloadRecording(lookup, g.client, rec)
+		if err != nil {
+			return nil, errors.New("recording download failed")
+		}
+	}
+	if recordingDigest(f) != prep.ContentSHA || !nativeMP3(f) {
+		if f != g.cached {
+			f.Close()
+		}
+		return nil, errors.New("unverified or unsupported recording")
+	}
+	return f, nil
+}
+
 func (g *musicGroup) receive(ctx context.Context, p fullPlayer, t musicTrack, c *tls.Conn, gen uint64, quiet func() bool, stale musicTrack) error {
 	c.SetDeadline(time.Now().Add(48 * time.Second))
 	if err := sendGroup(c, groupMessage{Op: "join", Track: t.followerID, Session: t.group}); err != nil {
@@ -169,27 +204,21 @@ func (g *musicGroup) receive(ctx context.Context, p fullPlayer, t musicTrack, c 
 		if prep.DurationMS <= 0 || prep.DurationMS > 20*60*1000 || prep.OffsetMS < 0 || prep.OffsetMS >= prep.DurationMS {
 			return errors.New("invalid native group position")
 		}
-		// Old peers, catalog updates, unsupported containers and failed fetches
-		// keep playing the leader's PCM instead of using unverified local bytes.
-		if index := g.store.current.Load(); index != nil {
-			if rec, ok := (*index)[t.followerID]; ok && recordingRevision(rec) == prep.Revision {
-				f := g.cached
-				if f == nil || g.cachedRecording != rec {
-					f, err = downloadRecording(ctx, g.client, rec)
-					if f != nil {
-						defer f.Close()
-					}
-				}
-				if f != nil && recordingDigest(f) == prep.ContentSHA && nativeMP3(f) {
-					native, err = prepareNative(ctx, musicTrack{id: t.followerID, cover: t.cover}, f, pos, duration)
-					if native != nil {
-						defer native.close()
-					}
-				}
+		f, prepareErr := g.followerFile(ctx, t.followerID, prep)
+		if f != nil {
+			if f != g.cached {
+				defer f.Close()
 			}
+			// A slow catalog request must not prepare a player over a new source.
+			if ctx.Err() != nil || !same() || p.interrupts.Load() != gen || !quiet() {
+				return errors.New("follower changed during recording fetch")
+			}
+			native, prepareErr = prepareNative(ctx, musicTrack{id: t.followerID, cover: t.cover}, f, pos, duration)
 		}
-		if native == nil {
-			log.Print("Full Music: native follower recording unavailable; using leader PCM")
+		if native != nil {
+			defer native.close()
+		} else {
+			log.Printf("Full Music: native follower recording unavailable; using leader PCM: %v", prepareErr)
 		}
 	}
 	var pcm *groupPCM

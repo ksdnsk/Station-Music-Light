@@ -336,7 +336,7 @@ func (g *musicGroup) resumeEdition(ctx context.Context, p fullPlayer, c *http.Cl
 	if err != nil {
 		return false, nil
 	}
-	rec := resumeRecording(lookup, c, *index, mark.id)
+	rec := pinnedRecording(lookup, c, *index, mark.id)
 	if rec.url == "" || rec != g.cachedRecording || !current() || !sameEditionSource(p.state(), native) {
 		return false, nil
 	}
@@ -345,9 +345,10 @@ func (g *musicGroup) resumeEdition(ctx context.Context, p fullPlayer, c *http.Cl
 	return true, p.replaceSelection(ctx, c, store, track, g, nil, &plan)
 }
 
-// Revalidate a known bookmark without ever adding supplemental IDs to
-// the automatic native replacement index. The caller pins its revision.
-func resumeRecording(ctx context.Context, c *http.Client, index trackIndex, id string) recording {
+// Resolve a bookmark or an authenticated group selection. Callers must
+// match the pinned revision before using the file. Supplemental recordings
+// never enter the index used for automatic replacements.
+func pinnedRecording(ctx context.Context, c *http.Client, index trackIndex, id string) recording {
 	if rec, ok := index[id]; ok {
 		return rec
 	}
