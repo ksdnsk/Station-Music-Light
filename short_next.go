@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -82,6 +83,8 @@ type replacementLog struct {
 	playbackPause, audioStop      time.Time
 	routeChange                   time.Time
 	stopRequest                   bool
+	radio                         *radioControl
+	voice                         string
 }
 
 func (s *replacementLog) poll(path string, now time.Time) string {
@@ -96,7 +99,7 @@ func (s *replacementLog) poll(path string, now time.Time) string {
 		if match == nil {
 			return
 		}
-		ts, err := time.ParseInLocation("2006-01-02 15:04:05.000", string(match[1]), now.Location())
+		ts, err := time.ParseInLocation("2006-01-02 15:04:05.000", string(match[1]), time.UTC)
 		if err != nil || !ts.After(s.since) || ts.After(now.Add(200*time.Millisecond)) {
 			return
 		}
@@ -131,6 +134,12 @@ func (s *replacementLog) poll(path string, now time.Time) string {
 		default:
 			if ts.After(s.request) {
 				s.request = ts
+				s.voice = ""
+				if s.radio != nil && route == "listen.VOICE_INPUT" && handler == "AliceCapability" {
+					if id := inputRequestID.FindSubmatch(line); id != nil {
+						s.voice = sessionFingerprint(strings.ToLower(string(id[1])))
+					}
+				}
 				s.stopRequest = route == "listen.VOICE_INPUT" || (route == "alice_request.TEXT_INPUT" && handler == "AliceCapability")
 			}
 		}
@@ -154,6 +163,16 @@ func (s *replacementLog) poll(path string, now time.Time) string {
 	if s.stopRequest && (paired(s.pause, s.clear) || paired(s.playbackPause, s.audioStop)) {
 		return "stop"
 	}
+	if s.radio != nil {
+		// A cancelled, ordinary voice request needs a matching SDK listen
+		// in this playback session. A later selection invalidates it.
+		if v := s.radio.claimed.Load(); v != nil && v.request == s.voice && v.at.After(s.hit) {
+			s.hit = v.at
+		}
+		if s.routeChange.After(s.hit) || s.pause.After(s.hit) || s.clear.After(s.hit) || s.playbackPause.After(s.hit) || s.audioStop.After(s.hit) {
+			return ""
+		}
+	}
 	age := now.Sub(s.hit)
 	if s.hit.After(s.request) && s.hit.After(s.suppressNextUntil) && age >= 600*time.Millisecond && age < 4*time.Second {
 		return "next"
@@ -161,9 +180,20 @@ func (s *replacementLog) poll(path string, now time.Time) string {
 	return ""
 }
 
-func (p fullPlayer) watchTransport(watch, service context.Context, since time.Time, quiet func() bool) time.Time {
-	const path = "/data/quasar/daemons_logs/maind.log"
+func (p fullPlayer) watchTransport(watch, service context.Context, since time.Time, quiet func() bool, path string, queue replacementQueue) time.Time {
 	events := replacementLog{since: since}
+	var next string
+	switch queue {
+	case musicQueue:
+		next = "дальше"
+	case radioQueue:
+		events.radio = p.art.radioControl.Load()
+		track := p.art.replacement.Load()
+		if events.radio == nil || track == nil {
+			return time.Time{}
+		}
+		next = radioNextCommand(track.id)
+	}
 	var lastSubmission time.Time
 	var input playerInputLog
 	for waitFor(watch, 200*time.Millisecond) {
@@ -190,6 +220,9 @@ func (p fullPlayer) watchTransport(watch, service context.Context, since time.Ti
 			log.Print("Full Music: replacement control: native player pause and queue clear")
 			return lastSubmission
 		}
+		if next == "" {
+			continue
+		}
 		hit := events.hit
 		submitted := false
 		// The interactive client takes time to start. Recheck the native
@@ -197,12 +230,17 @@ func (p fullPlayer) watchTransport(watch, service context.Context, since time.Ti
 		// Once submitted, let q finish normally even if the new track starts.
 		allowed := func() bool {
 			submitted = watch.Err() == nil && events.poll(path, time.Now()) == "next" && quiet()
+			if submitted && events.radio != nil {
+				submitted = events.hit.Equal(hit) && events.radio.active()
+			}
 			return submitted
 		}
-		err := p.command(service, "дальше", allowed)
+		err := p.command(service, next, allowed)
 		if submitted {
 			if err != nil {
-				log.Printf("Full Music: short next submission: %v", err)
+				log.Printf("Full Music: next submission: %v", err)
+			} else if events.radio != nil {
+				log.Print("Full Music: requested music instead of advancing radio")
 			} else {
 				log.Print("Full Music: forwarded short next")
 			}

@@ -211,6 +211,7 @@ type nativeArtwork struct {
 	library         atomic.Pointer[indexStore]
 	speechIdleUntil atomic.Int64
 	volumeControl   atomic.Pointer[volumeControl]
+	radioControl    atomic.Pointer[radioControl]
 	volumeAPI       luna                       // immutable, local Luna only
 	rooms           *musicGroup                // immutable route configuration, set before starting the player
 	promotionCover  atomic.Pointer[musicTrack] // same recording between solo teardown and group preparation

@@ -116,7 +116,12 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 			// selection makes the replacement yield without sending a second command.
 			// A spotter hit alone does not mean the firmware will start the next
 			// song. Keep playing until a voice request or a new native directive.
-			if intent == "stop" || (intent == "next" && !local) {
+			if intent == "next" && !local {
+				radio := art.radioControl.Load()
+				if radio == nil || !radio.claim(ctx, l, e.Phase, e.RequestID, e.Transcript) {
+					interrupts.Add(1)
+				}
+			} else if intent == "stop" {
 				interrupts.Add(1)
 			}
 		}

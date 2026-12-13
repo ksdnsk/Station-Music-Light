@@ -10,7 +10,7 @@ import (
 
 func TestShortNextFromCurrentReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "maind.log")
-	start := time.Now().Truncate(time.Millisecond)
+	start := time.Now().UTC().Truncate(time.Millisecond)
 	hit := "[command_spotter_capability.cpp:309] Command phrase spotted: дальше"
 	handled := "[directive_sequencer.cpp:758] routeDirective (xx01234567)alice_request.TEXT_INPUT via AliceCapability"
 	put := func(tick time.Duration, msg string) {
@@ -87,7 +87,7 @@ func TestNativeVoiceStopDuringReplacement(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "maind.log")
-			start := time.Now().Truncate(time.Millisecond)
+			start := time.Now().UTC().Truncate(time.Millisecond)
 			var log string
 			for _, e := range tc.rows {
 				log += fmt.Sprintf("[1:2] [%s] [sdk] [info] [directive_sequencer.cpp:767] routeDirective (id)%s\n", start.Add(time.Duration(e.ms)*time.Millisecond).Format("2006-01-02 15:04:05.000"), e.route)

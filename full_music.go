@@ -294,6 +294,11 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		}
 		d, err = openRecording(lifetime, f)
 		if err != nil {
+			// Superseding a selection can kill the decoder before its first
+			// PCM block. The resulting pipe EOF is not a corrupt recording.
+			if lifetime.Err() != nil {
+				return nil
+			}
 			return fmt.Errorf("cannot decode replacement: %w", err)
 		}
 		defer d.close()
@@ -489,7 +494,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 			return nil
 		}
 		recovered.started()
-		return p.renderPaused(ctx, t, generation, false, playSoloTrack)
+		return p.renderPaused(ctx, t, generation, noQueue, playSoloTrack)
 	}
 	var soloResult error
 	if recovered != nil {
@@ -575,14 +580,23 @@ func (p fullPlayer) takeOverSelection(ctx context.Context, native, t musicTrack,
 	}
 	if native.state == "radio" {
 		// A mistaken station has no song queue to advance or restart.
-		return p.renderPaused(ctx, t, generation, false, play)
+		return p.renderPaused(ctx, t, generation, radioQueue, play)
 	}
 	return p.playPaused(ctx, t, generation, play)
 }
 func (p fullPlayer) playPaused(ctx context.Context, t musicTrack, generation uint64, play func(context.Context) error) error {
-	return p.renderPaused(ctx, t, generation, true, play)
+	return p.renderPaused(ctx, t, generation, musicQueue, play)
 }
-func (p fullPlayer) renderPaused(ctx context.Context, t musicTrack, generation uint64, nativeQueue bool, play func(context.Context) error) error {
+
+type replacementQueue uint8
+
+const (
+	noQueue replacementQueue = iota
+	musicQueue
+	radioQueue
+)
+
+func (p fullPlayer) renderPaused(ctx context.Context, t musicTrack, generation uint64, queue replacementQueue, play func(context.Context) error) error {
 	quiet := func() bool { return ctx.Err() == nil && p.interrupts.Load() == generation && p.state().quiet() }
 	if !quiet() {
 		return nil
@@ -590,6 +604,11 @@ func (p fullPlayer) renderPaused(ctx context.Context, t musicTrack, generation u
 	session, cancel := context.WithCancel(ctx)
 	result := make(chan error, 1)
 	p.art.replacement.Store(&t)
+	if queue == radioQueue {
+		control := &radioControl{active: func() bool { return p.art.replacement.Load() == &t && quiet() }}
+		p.art.radioControl.Store(control)
+		defer p.art.radioControl.Store(nil)
+	}
 	go func() { result <- play(session) }()
 	watch, stopWatch := context.WithCancel(session)
 	watchDone := make(chan struct{})
@@ -597,7 +616,7 @@ func (p fullPlayer) renderPaused(ctx context.Context, t musicTrack, generation u
 	started := time.Now()
 	go func() {
 		defer close(watchDone)
-		lastShortNext = p.watchTransport(watch, ctx, started, quiet)
+		lastShortNext = p.watchTransport(watch, ctx, started, quiet, groupLog, queue)
 	}()
 	defer func() {
 		stopWatch()
@@ -623,7 +642,7 @@ func (p fullPlayer) renderPaused(ctx context.Context, t musicTrack, generation u
 			p.art.replacement.Store(nil)
 			stopWatch()
 			<-watchDone
-			if !nativeQueue {
+			if queue != musicQueue {
 				return err
 			}
 			if !quiet() || errors.Is(err, errMusicSuperseded) || time.Since(lastShortNext) < shortNextSettle {

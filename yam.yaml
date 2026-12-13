@@ -1,5 +1,5 @@
 name: airplay/music-light
-version: 0.2.6-dev.5
+version: 0.2.6-dev.6
 license: MIT
 homepage: https://github.com/ryysel/Station-Music-Light
 description: Треки без цензуры в Яндекс Музыке, мультирум и подсветка в цвет обложки. Нужна Luna 0.2.43 или новее.

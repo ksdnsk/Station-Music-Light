@@ -126,7 +126,7 @@ func TestEditionRoutes(t *testing.T) {
 }
 
 func TestEditionHandoff(t *testing.T) {
-	for _, tc := range []string{"normal", "second phrasing", "same ID new input", "new track", "stop", "airplay", "route changed", "changed credits", "changed original", "missing file", "bad file", "player failed", "explicit 8-bit", "group without request", "seek", "solo resume", "new title with bookmark", "changed revision", "group", "group resume", "radio", "radio other stream", "radio before pause", "radio other request", "radio no artist", "radio changed", "radio explicit", "two quieter commands", "unrelated volume route"} {
+	for _, tc := range []string{"normal", "second phrasing", "same ID new input", "new track", "stop", "airplay", "route changed", "changed credits", "changed original", "missing file", "bad file", "player failed", "explicit 8-bit", "group without request", "seek", "solo resume", "new title with bookmark", "changed revision", "group", "group resume", "radio", "radio stopped during decode", "radio decoder EOF", "radio other stream", "radio before pause", "radio other request", "radio no artist", "radio changed", "radio explicit", "two quieter commands", "unrelated volume route"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			helper := filepath.Join(dir, "audio")
@@ -136,9 +136,16 @@ func TestEditionHandoff(t *testing.T) {
 			if tc == "player failed" {
 				t.Setenv("EXIT_STATUS", "1")
 			}
+			if tc == "radio stopped during decode" || tc == "radio decoder EOF" {
+				t.Setenv("TEST_DECODER", tc)
+			}
 			if err := os.WriteFile(helper, []byte(`#!/bin/sh
 case "$1" in
-decode) head -c 240744 /dev/zero;;
+decode) case "$TEST_DECODER" in
+    "radio stopped during decode") touch "$TEST_OUTPUT.preparing"; exec sleep 5;;
+    "radio decoder EOF") exit 1;;
+esac
+head -c 240744 /dev/zero;;
 pcm-now) wc -c > "$TEST_OUTPUT"; exit "${EXIT_STATUS:-0}";;
 pcm) echo ready; read -r start || exit 1; wc -c > "$TEST_OUTPUT.$$";;
 *) exit 7;;
@@ -200,7 +207,14 @@ esac
 			var state atomic.Pointer[musicTrack]
 			state.Store(&native)
 			commands := []string{}
-			p := fullPlayer{art: art, interrupts: new(atomic.Uint64), state: func() musicTrack { return *state.Load() }, command: func(_ context.Context, word string, allowed func() bool) error {
+			p := fullPlayer{art: art, interrupts: new(atomic.Uint64), state: func() musicTrack {
+				if tc == "radio stopped during decode" {
+					if _, err := os.Stat(marker + ".preparing"); err == nil {
+						return musicTrack{state: "empty"}
+					}
+				}
+				return *state.Load()
+			}, command: func(_ context.Context, word string, allowed func() bool) error {
 				if tc == "radio before pause" && word == "пауза" {
 					other := radioSnapshot("Radio", "other_fm", false)
 					state.Store(&other)
@@ -348,7 +362,19 @@ esac
 			if !slices.Equal(commands, want) {
 				t.Fatalf("commands=%v want=%v err=%v", commands, want, err)
 			}
-			if (err != nil) != (tc == "missing file" || tc == "bad file" || tc == "player failed") {
+			if tc == "radio stopped during decode" || tc == "radio decoder EOF" {
+				if !gate.claimed.After(at) {
+					t.Fatal("did not prepare replacement")
+				}
+				if tc == "radio stopped during decode" {
+					if _, e := os.Stat(marker + ".preparing"); e != nil {
+						t.Fatal(e)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "cannot decode replacement: EOF") {
+					t.Fatal("real EOF was masked", err)
+				}
+			}
+			if (err != nil) != (tc == "radio decoder EOF" || tc == "missing file" || tc == "bad file" || tc == "player failed") {
 				t.Fatal(err)
 			}
 			files := []string{marker}
