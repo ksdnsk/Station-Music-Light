@@ -82,7 +82,8 @@ type musicTrack struct {
 	group, leader string
 	offsetMS      int64
 	followerID    string // native group stream; never a candidate for a solo handoff
-	state         string // active, empty, paused, other or unknown
+	radio         string // local stream fingerprint; never used as a catalog ID
+	state         string // active, radio, empty, paused, other or unknown
 }
 
 func sessionFingerprint(token string) string {
@@ -124,6 +125,18 @@ func parseMusicTrack(data []byte) musicTrack {
 	}
 	if json.Unmarshal(payload, &d) != nil {
 		return musicTrack{state: "unknown"}
+	}
+	// A named music request can be answered with a radio station. The
+	// snapshot alone never authorizes a pause: require a matching radio
+	// track_start from the same SDK request as well (see editionGate).
+	if d.Token == "" && (d.Screen == "Radio" || d.Screen == "Music" && catalogID(d.Stream.ID) == "" && catalogID(d.Metadata.Glagol.Music.ID) == "") {
+		var stream string
+		if json.Unmarshal(d.Stream.ID, &stream) == nil && stream != "" && len(stream) <= 128 && d.Paused != nil {
+			if *d.Paused {
+				return musicTrack{state: "paused"}
+			}
+			return musicTrack{state: "radio", radio: sessionFingerprint(stream), offsetMS: d.Stream.OffsetMS}
+		}
 	}
 	if d.Screen != "Music" {
 		return musicTrack{state: "other"}

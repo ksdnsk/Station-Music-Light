@@ -181,13 +181,14 @@ func (g *recoveryGate) ready(art *nativeArtwork, t musicTrack, now time.Time, id
 }
 
 type recoveryPlan struct {
-	source        musicTrack // actual alternate edition, empty for an idle fallback
-	deadline      time.Time
-	resume        groupBookmark
-	index         *trackIndex
-	recording     recording
-	current, idle func() bool
-	started       func()
+	startedPlayback bool
+	source          musicTrack // actual alternate edition, empty for an idle fallback
+	deadline        time.Time
+	resume          groupBookmark
+	index           *trackIndex
+	recording       recording
+	current, idle   func() bool
+	started         func()
 }
 
 func (p fullPlayer) recoverSong(ctx context.Context, c *http.Client, store *indexStore, group *musicGroup, req *resumeRequest, idle func() bool) error {

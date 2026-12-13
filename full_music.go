@@ -182,7 +182,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 	}
 	matches := func(current musicTrack) bool {
 		if recovered != nil {
-			if recovered.source.id != "" {
+			if recovered.source.state != "" {
 				return sameEditionSource(current, recovered.source) && recovered.current()
 			}
 			return current.quiet() && recovered.current()
@@ -375,10 +375,11 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		p.art.promotionCover.Store(nil)
 	}()
 	playSoloTrack := func(session context.Context) error {
-		if recovered != nil && recovered.source.id != "" {
+		if recovered != nil && recovered.source.state != "" {
 			if !recovered.current() {
 				return errMusicSuperseded
 			}
+			recovered.startedPlayback = true
 			group.resumePolicy.localChoice = time.Now()
 			group.forgetRecording()
 			group.cachedRecording = rec
@@ -453,7 +454,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 				played = min(time.Since(d.outputStart), pcmDuration(n))
 			}
 		}
-		if group != nil && played > 0 && (limited.Err() != nil || errors.Is(err, errMusicSuperseded)) {
+		if group != nil && (recovered == nil || recovered.source.state != "radio") && played > 0 && (limited.Err() != nil || errors.Is(err, errMusicSuperseded)) {
 			next := p.state()
 			now := time.Now()
 			promotion := time.Unix(0, p.art.promoteAt.Load())
@@ -481,7 +482,7 @@ func (p fullPlayer) replaceSelection(ctx context.Context, c *http.Client, store 
 		}
 		return err
 	}
-	if recovered != nil && recovered.source.id == "" {
+	if recovered != nil && recovered.source.state == "" {
 		// No paused native selection belongs to this request. Never pause,
 		// advance or resume the owner's dormant queue, even on output error.
 		if !valid() || !p.state().quiet() || !recovered.idle() {
@@ -534,7 +535,13 @@ func (p fullPlayer) takeOver(ctx context.Context, t musicTrack, valid func() boo
 }
 func (p fullPlayer) takeOverSelection(ctx context.Context, native, t musicTrack, valid func() bool, play func(context.Context) error) error {
 	generation := p.interrupts.Load()
-	selected := func() bool { return valid() && p.state().id == native.id }
+	sameQueue := func(s musicTrack) bool {
+		if native.state == "radio" {
+			return sameEditionSource(s, native)
+		}
+		return s.id == native.id
+	}
+	selected := func() bool { return valid() && sameQueue(p.state()) }
 	if err := p.command(ctx, "пауза", selected); err != nil {
 		if errors.Is(err, errMusicSuperseded) {
 			return nil
@@ -551,7 +558,7 @@ func (p fullPlayer) takeOverSelection(ctx context.Context, native, t musicTrack,
 		switch {
 		case s.quiet():
 			stable++
-		case s.id == native.id || s.state == "unknown":
+		case s.state == "unknown" || sameQueue(s):
 			stable = 0
 		default:
 			return nil
@@ -565,6 +572,10 @@ func (p fullPlayer) takeOverSelection(ctx context.Context, native, t musicTrack,
 		if !waitFor(ctx, 200*time.Millisecond) {
 			return ctx.Err()
 		}
+	}
+	if native.state == "radio" {
+		// A mistaken station has no song queue to advance or restart.
+		return p.renderPaused(ctx, t, generation, false, play)
 	}
 	return p.playPaused(ctx, t, generation, play)
 }

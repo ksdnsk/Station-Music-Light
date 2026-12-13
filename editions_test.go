@@ -126,7 +126,7 @@ func TestEditionRoutes(t *testing.T) {
 }
 
 func TestEditionHandoff(t *testing.T) {
-	for _, tc := range []string{"normal", "second phrasing", "same ID new input", "new track", "stop", "airplay", "route changed", "changed credits", "changed original", "missing file", "bad file", "player failed", "explicit 8-bit", "group without request", "seek", "solo resume", "new title with bookmark", "changed revision", "group", "group resume"} {
+	for _, tc := range []string{"normal", "second phrasing", "same ID new input", "new track", "stop", "airplay", "route changed", "changed credits", "changed original", "missing file", "bad file", "player failed", "explicit 8-bit", "group without request", "seek", "solo resume", "new title with bookmark", "changed revision", "group", "group resume", "radio", "radio other stream", "radio before pause", "radio other request", "radio no artist", "radio changed", "radio explicit", "two quieter commands", "unrelated volume route"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			helper := filepath.Join(dir, "audio")
@@ -149,12 +149,26 @@ esac
 			path := filepath.Join(dir, "maind.log")
 			at := time.Now().Add(-4500 * time.Millisecond)
 			events := routeEvent(at.Add(-3739*time.Millisecond), "listen.VOICE_INPUT", sampleRequest) + routeEvent(at.Add(3890*time.Millisecond), "audio_play.activation", sampleRequest)
+			radio := strings.HasPrefix(tc, "radio")
+			if radio {
+				id := sampleRequest
+				if tc == "radio other request" {
+					id = sampleOther
+				}
+				events += radioStarted(at.Add(3892*time.Millisecond), id, "kis_fm")
+			}
 			if err := os.WriteFile(path, []byte(events), 0600); err != nil {
 				t.Fatal(err)
 			}
 			phrase := "Включи кис кис подруга"
 			if tc == "second phrasing" {
 				phrase = "Включи группу кис кис песня подруга"
+			}
+			if tc == "radio no artist" {
+				phrase = "Включи Подругу"
+			}
+			if tc == "radio explicit" {
+				phrase = "Включи радио кис фм"
 			}
 			grouped := tc == "group" || tc == "group resume"
 			if grouped {
@@ -165,9 +179,15 @@ esac
 			}
 			_, names, _ := parseCatalog([]byte(sampleIndex), false)
 			art := new(nativeArtwork)
-			art.lastSpeech.Store(&resumeRequest{at: at, edition: names.preferred(phrase, sessionFingerprint(sampleRequest))})
+			art.lastSpeech.Store(&resumeRequest{at: at, song: names.match(phrase), edition: names.preferred(phrase, sessionFingerprint(sampleRequest))})
 			art.speechIdleUntil.Store(time.Now().Add(10 * time.Second).UnixNano())
 			native := musicTrack{state: "active", id: "134400321"}
+			if radio {
+				native = radioSnapshot("Radio", "kis_fm", false)
+				if tc == "radio other stream" {
+					native = radioSnapshot("Music", "other_fm", false)
+				}
+			}
 			if grouped {
 				native.group = sessionFingerprint("selected group")
 			}
@@ -181,6 +201,10 @@ esac
 			state.Store(&native)
 			commands := []string{}
 			p := fullPlayer{art: art, interrupts: new(atomic.Uint64), state: func() musicTrack { return *state.Load() }, command: func(_ context.Context, word string, allowed func() bool) error {
+				if tc == "radio before pause" && word == "пауза" {
+					other := radioSnapshot("Radio", "other_fm", false)
+					state.Store(&other)
+				}
 				if tc == "same ID new input" && word == "пауза" {
 					if err := os.WriteFile(path, []byte(events+routeEvent(time.Now(), "listen.VOICE_INPUT", sampleOther)), 0600); err != nil {
 						t.Fatal(err)
@@ -191,7 +215,16 @@ esac
 				}
 				commands = append(commands, word)
 				if word == "пауза" {
-					state.Store(&musicTrack{state: "paused"})
+					if radio {
+						paused := radioSnapshot("Radio", "kis_fm", true)
+						state.Store(&paused)
+						final := fmt.Sprintf("[1:2] [%s] [media] [info] [media_stats.cpp:258] event=track_finished, payload={}\n", time.Now().UTC().Format("2006-01-02 15:04:05.000"))
+						if err := os.WriteFile(path, []byte(events+final), 0600); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						state.Store(&musicTrack{state: "paused"})
+					}
 				}
 				return nil
 			}}
@@ -214,6 +247,23 @@ esac
 					return response(200, supplemental), nil
 				case "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/50941920":
 					switch tc {
+					case "radio changed":
+						other := radioSnapshot("Radio", "other_fm", false)
+						state.Store(&other)
+					case "two quieter commands", "unrelated volume route":
+						stamp := time.Now().Add(-500 * time.Millisecond)
+						id := sampleOther
+						if tc == "unrelated volume route" {
+							id = sampleRequest
+						}
+						events += routeEvent(stamp, "alice_request.TEXT_INPUT", sampleOther) + volumeAnswer(stamp.Add(214*time.Millisecond), id, "sound_quiter.command")
+						if tc == "two quieter commands" {
+							const last = "00000000-0000-0000-0000-000000000033"
+							events += routeEvent(stamp.Add(260*time.Millisecond), "alice_request.TEXT_INPUT", last) + volumeAnswer(stamp.Add(451*time.Millisecond), last, "sound_quiter.command")
+						}
+						if err := os.WriteFile(path, []byte(events), 0600); err != nil {
+							t.Fatal(err)
+						}
 					case "new track":
 						state.Store(&musicTrack{state: "active", id: "88"})
 					case "route changed":
@@ -288,7 +338,9 @@ esac
 			}
 			want := []string{}
 			switch tc {
-			case "normal", "second phrasing", "solo resume", "new title with bookmark", "group", "group resume":
+			case "radio":
+				want = []string{"пауза"}
+			case "normal", "second phrasing", "two quieter commands", "solo resume", "new title with bookmark", "group", "group resume":
 				want = []string{"пауза", "дальше"}
 			case "player failed":
 				want = []string{"пауза", "продолжи"}
@@ -361,4 +413,49 @@ func reserveEditionPeer(t *testing.T, ctx context.Context, g *musicGroup, native
 		result <- peer.receive(ctx, fp, song, c.(*tls.Conn), 0, func() bool { return state().quiet() }, stale)
 	}()
 	return result
+}
+
+func radioSnapshot(screen, id string, pause bool) musicTrack {
+	data := []byte(fmt.Sprintf(`{"screen_type":%q,"stream":{"id":%q},"set_pause":%t}`, screen, id, pause))
+	return parseMusicTrack(wrapField(1, wrapField(2, wrapField(6, data))))
+}
+func radioStarted(at time.Time, request, id string) string {
+	return fmt.Sprintf("[1806:1834] [%s] [media] [info] [media_stats.cpp:191] event=track_start, payload={\"analyticsContextName\":\"radio\",\"id\":%q,\"requestId\":%q}\n", at.UTC().Format("2006-01-02 15:04:05.000"), id, request)
+}
+func volumeAnswer(at time.Time, id, action string) string {
+	return fmt.Sprintf("[1806:1834] [%s] [sdk] [info] [directive_sequencer.cpp:767] routeDirective (id)%s via VolumeCapability, vins=%s\n", at.UTC().Format("2006-01-02 15:04:05.000"), action, id)
+}
+func TestEditionPendingVolume(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Millisecond).Add(-10 * time.Second)
+	play := at.Add(4164 * time.Millisecond)
+	req := &resumeRequest{at: at, edition: &editionRequest{digest: sessionFingerprint(sampleRequest)}}
+	events := routeEvent(at.Add(-3263*time.Millisecond), "listen.VOICE_INPUT", sampleRequest) + routeEvent(play, "audio_play.activation", sampleRequest)
+	path := filepath.Join(t.TempDir(), "maind.log")
+	var gate editionGate
+	check := func(ms int, part string, want bool) {
+		t.Helper()
+		events += part
+		if err := os.WriteFile(path, []byte(events), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if actual := gate.bound(path, req, play.Add(time.Duration(ms)*time.Millisecond)); actual != want {
+			t.Fatalf("at %dms got %t", ms, actual)
+		}
+	}
+	check(1000, "", true)
+	for i, ms := range []int{1525, 2771} {
+		id := fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1)
+		stamp := play.Add(time.Duration(ms) * time.Millisecond)
+		check(ms, routeEvent(stamp, "alice_request.TEXT_INPUT", id), false)
+		delay := []int{214, 191}[i]
+		check(ms+delay, volumeAnswer(stamp.Add(time.Duration(delay)*time.Millisecond), id, "sound_quiter.command"), true)
+	}
+	check(3000, routeEvent(play.Add(3*time.Second), "listen.VOICE_INPUT", sampleOther), false)
+	check(4700, volumeAnswer(play.Add(4700*time.Millisecond), sampleOther, "sound_set_level.activation"), true)
+	check(4800, routeEvent(play.Add(4800*time.Millisecond), "listen.VOICE_INPUT", sampleOther), false)
+	check(4900, routeEvent(play.Add(4900*time.Millisecond), "audio_play.activation", sampleOther), false)
+	next := &resumeRequest{at: play.Add(4850 * time.Millisecond), edition: &editionRequest{digest: sessionFingerprint(sampleOther)}}
+	if !gate.bound(path, next, time.Now()) {
+		t.Fatal("new title lost during previous handoff")
+	}
 }
