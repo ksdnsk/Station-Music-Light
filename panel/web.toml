@@ -1,0 +1,8 @@
+id = "airplay.music-panel"
+name = "Full Music · Светомузыка"
+version = "0.2.6"
+entry = "main.lua"
+permissions = ["web"]
+[launch]
+kind = "lua"
+mode = "service"

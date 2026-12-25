@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ryysel/Station-Music-Light/internal/lightwire"
 )
 
 type colorMusicConfig struct {
@@ -40,32 +42,32 @@ type colorMusicVisualizer struct {
 
 func defaultColorMusicConfig() colorMusicConfig {
 	on := false
-	return colorMusicConfig{
-		Enabled:    &on,
-		Background: "#00011e",
-		Colors:     []string{"#00d9ff", "#3f6bff", "#b44cff", "#ff3fd4", "#00e59b", "#ffd23f"},
-		Spots:      5,
-		Brightness: 0.85,
-		Speed:      1.0,
-	}
+	defaults := lightwire.Defaults()
+	return colorMusicConfig{Enabled: &on, Background: defaults.Background, Colors: defaults.Colors, Spots: defaults.Spots,
+		Brightness: float64(defaults.Brightness) / 100, Speed: float64(defaults.Speed) / 100}
 }
 
 func newColorMusicVisualizer() *colorMusicVisualizer {
-	v := &colorMusicVisualizer{cfg: defaultColorMusicConfig()}
-	v.rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+	v := newLava(defaultColorMusicConfig())
 	state := os.Getenv("LUNA_PLUGIN_STATE")
 	if state == "" {
 		state = "/data/yam/var/luna/data/plugins/plugin-state/airplay.music-light"
 	}
 	v.cfgPath = filepath.Join(state, "colormusic.json")
+	v.refreshConfig()
+	return v
+}
+
+func newLava(cfg colorMusicConfig) *colorMusicVisualizer {
+	v := &colorMusicVisualizer{}
+	v.rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 	for i := range v.offset {
 		v.offset[i] = v.rng.Float64()
 		v.speed[i] = 0.65 + v.rng.Float64()*0.7
 		v.phase[i] = v.rng.Float64() * 2 * math.Pi
 	}
 	v.colorPos = v.rng.Float64()
-	v.setConfig(defaultColorMusicConfig())
-	v.refreshConfig()
+	v.setConfig(cfg)
 	return v
 }
 
@@ -161,6 +163,11 @@ func (v *colorMusicVisualizer) frame(s *spectrum, o output) []string {
 	if !v.enabled() {
 		return nil
 	}
+	return v.render(s.bands, o)
+}
+
+// The panel and the opt-in AirPlay effect have independent configurations.
+func (v *colorMusicVisualizer) render(bands [8]float64, o output) []string {
 	count := o.count
 	if count <= 0 {
 		return nil
@@ -182,10 +189,10 @@ func (v *colorMusicVisualizer) frame(s *spectrum, o output) []string {
 	release := 1 - math.Exp(-dt/0.45)
 	for i := range v.bands {
 		a := release
-		if s.bands[i] > v.bands[i] {
+		if bands[i] > v.bands[i] {
 			a = attack
 		}
-		v.bands[i] += (s.bands[i] - v.bands[i]) * a
+		v.bands[i] += (bands[i] - v.bands[i]) * a
 		v.peaks[i] = math.Max(v.bands[i], v.peaks[i]*math.Exp(-dt/0.50))
 	}
 	low := max3(v.bands[0], 0.88*v.bands[1], 0.68*v.bands[2])

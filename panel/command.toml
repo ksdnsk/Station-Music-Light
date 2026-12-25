@@ -1,0 +1,8 @@
+id = "airplay.music-command"
+name = "Full Music · Настройки света"
+version = "0.2.6"
+entry = "music-command"
+permissions = ["exec"]
+[launch]
+kind = "binary"
+mode = "oneshot"

@@ -10,3 +10,8 @@ files:
   share/luna/plugins/airplay.music-light/bin/music-light: build/$YAM_TRIPLE/music-light
   share/luna/plugins/airplay.music-light/licenses/: licenses/
   share/luna/plugins/airplay.music-light/LICENSE: LICENSE
+  share/luna/plugins/airplay.music-panel/plugin.toml: panel/web.toml
+  share/luna/plugins/airplay.music-panel/main.lua: panel/main.lua
+  share/luna/plugins/airplay.music-panel/index.html: panel/index.html
+  share/luna/plugins/airplay.music-command/plugin.toml: panel/command.toml
+  share/luna/plugins/airplay.music-command/music-command: build/$YAM_TRIPLE/music-command

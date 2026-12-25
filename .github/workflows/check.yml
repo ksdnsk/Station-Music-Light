@@ -16,6 +16,7 @@ jobs:
       - name: Check manifests and formatting
         run: |
           ./package.sh --check
+          python3 panel/check.py
           go mod download
           go mod verify
           files=$(gofmt -l .)
@@ -28,4 +29,6 @@ jobs:
           GOOS: linux
         run: |
           GOARCH=arm64 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/music-arm64" .
+          GOARCH=arm64 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/command-arm64" ./cmd/music-command
           GOARCH=arm GOARM=7 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/music-armv7" .
+          GOARCH=arm GOARM=7 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/command-armv7" ./cmd/music-command

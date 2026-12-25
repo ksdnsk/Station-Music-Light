@@ -33,7 +33,7 @@ func deviceOutput(ctx context.Context, l luna) (output, error) {
 	}
 	switch d.Model {
 	case "orion", "pickle", "saturn", "yandexstation", "jbl_link_music":
-		return output{}, fmt.Errorf("audio-only model %s", d.Model)
+		return output{model: d.Model}, fmt.Errorf("audio-only model %s", d.Model)
 	}
 	if d.Model == "yandexstation_2" {
 		fb, err := openStation2LED()
@@ -56,7 +56,7 @@ func deviceOutput(ctx context.Context, l luna) (output, error) {
 			return output{model: d.Model, l: l, path: "/led/" + zone, count: count}, nil
 		}
 	}
-	return output{}, fmt.Errorf("no supported RGB ring or logo")
+	return output{model: d.Model}, fmt.Errorf("no supported RGB ring or logo")
 }
 
 // Other profiles retain their original dominant-colour and brightness policy.

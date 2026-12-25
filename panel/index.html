@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Светомузыка Full Music</title>
+  <link rel="stylesheet" href="/luna-panel.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1>Светомузыка Full Music</h1>
+    <p class="mut">Для Яндекс Музыки и треков Full Music. Во время разговора светом управляет Алиса.</p>
+  </div>
+  <div class="card">
+    <div class="row">
+      <h3 id="device">Станция</h3>
+      <span class="pill" id="state" role="status">Подключение…</span>
+    </div>
+    <p class="mut" id="detail"></p>
+    <p class="warn" id="warning" hidden></p>
+    <div class="chips">
+      <button class="btn" id="refresh">Обновить состояние</button>
+    </div>
+  </div>
+  <form id="editor" hidden>
+    <div class="card">
+      <h3>Подсветка</h3>
+      <label class="fld">Режим
+        <select class="in" id="mode" aria-describedby="hint">
+          <option value="auto">Штатная светомузыка</option>
+          <option value="cover">По обложке</option>
+          <option value="lava">Лава</option>
+          <option value="eq">Эквалайзер</option>
+          <option value="off">Выключено</option>
+        </select>
+      </label>
+      <p class="mut" id="hint"></p>
+      <p class="mut" id="stationNote" hidden>Для «Лавы» и эквалайзера нужна свободная панель. Если её заняла прошивка, Full Music попробует передать штатной анимации первый цвет палитры.</p>
+      <div id="levels" hidden>
+        <div class="g3">
+          <label class="fld">Яркость
+            <input id="brightness" type="range" min="5" max="100">
+            <output for="brightness" id="brightnessValue"></output>
+          </label>
+          <label class="fld" id="speedField">Скорость
+            <input id="speed" type="range" min="25" max="250">
+            <output for="speed" id="speedValue"></output>
+          </label>
+          <label class="fld" id="bassField">Чувствительность к басам
+            <input id="bass" type="range" min="0" max="200">
+            <output for="bass" id="bassValue"></output>
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="card" id="palette" hidden>
+      <h3>Цвета</h3>
+      <p class="mut" id="paletteHint"></p>
+      <div class="row" id="colors"></div>
+      <div id="lava" hidden>
+        <hr>
+        <div class="row">
+          <label class="fld">Цвет фона<input id="background" type="color"></label>
+          <label class="fld">Количество пятен
+            <input id="spots" type="range" min="1" max="8">
+            <output for="spots" id="spotsValue"></output>
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <button class="btn pri" type="submit" id="save" disabled>Сохранить</button>
+        <button class="btn" type="button" id="reset">По умолчанию</button>
+        <button class="btn hid" type="button" id="discard">Загрузить со станции</button>
+      </div>
+      <p class="mut" role="status" id="notice"></p>
+    </div>
+  </form>
+</div>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const sliders = ['brightness', 'speed', 'bass', 'spots'];
+const swatches = Array.from({length: 6}, (_, i) => {
+  const label = document.createElement('label');
+  label.className = 'fld';
+  label.textContent = 'Цвет ' + (i + 1);
+  const input = document.createElement('input');
+  input.type = 'color';
+  label.append(input);
+  byId('colors').append(label);
+  return input;
+});
+const states = {
+  pending: 'Обновите состояние', idle: 'Ожидание музыки', speech: 'Приоритет Алисы', airplay: 'Управляет AirPlay',
+  delegated: 'Лава для AirPlay', auto: 'Штатная светомузыка', native: 'Штатная палитра',
+  cover: 'По обложке', lava: 'Лава', eq: 'Эквалайзер', off: 'Свет Full Music выключен',
+  firmware: 'Экран занят', native_color: 'Штатная анимация', error: 'Ошибка подсветки',
+  no_pcm: 'Нет сигнала плеера', unsupported: 'Подсветка недоступна'
+};
+const hints = {
+  auto: 'Прежний режим Full Music: цвет обложки и пульсация под музыку.',
+  cover: 'Основной цвет обложки. На Станции 2 пульсацией управляет прошивка.',
+  lava: 'Цветные пятна движутся в такт музыке. Скорость задаёт темп движения.',
+  eq: 'От басов до высоких частот. Скорость меняет время отклика полос.',
+  off: 'Full Music освободит подсветку. Штатные эффекты и AirPlay останутся доступны.'
+};
+let saved, busy = false, dirty = false, stale = false;
+function fields() {
+  const values = {mode: byId('mode').value, background: byId('background').value,
+    colors: swatches.map(input => input.value)};
+  for (const key of sliders) values[key] = byId(key).valueAsNumber;
+  return values;
+}
+function controls() {
+  const mode = byId('mode').value;
+  const effect = mode === 'lava' || mode === 'eq';
+  byId('hint').textContent = hints[mode];
+  byId('levels').hidden = !effect && mode !== 'cover';
+  for (const key of ['speedField', 'bassField']) byId(key).classList.toggle('hid', !effect);
+  byId('palette').hidden = !effect;
+  byId('lava').hidden = mode !== 'lava';
+  byId('paletteHint').textContent = mode === 'eq' ? 'Слева направо — от низких частот к высоким.' :
+    'Пятна плавно меняют цвет в порядке палитры.';
+  for (const key of sliders) byId(key+'Value').value = byId(key).value + (key === 'spots' ? '' : ' %');
+  for (const input of byId('editor').querySelectorAll('input, select, button')) input.disabled = busy;
+  byId('refresh').disabled = busy;
+  byId('save').disabled = busy || !dirty || stale || (effect && !saved?.pcm);
+  byId('discard').classList.toggle('hid', !dirty && !stale);
+}
+function fill(cfg) {
+  for (const key of [...sliders, 'background', 'mode']) byId(key).value = cfg[key];
+  swatches.forEach((input, i) => { input.value = cfg.colors[i]; });
+}
+function describe(r) {
+  byId('device').textContent = r.model + (r.leds ? ' · ' + r.leds + ' LED' : '');
+  byId('state').textContent = states[r.state] || 'Состояние неизвестно';
+  byId('state').className = 'pill' + (r.state === 'error' ? ' bad' : r.leds ? ' ok' : '');
+  const detail = {
+    unsupported: 'Для этой модели или прошивки управление подсветкой недоступно.',
+    speech: 'Full Music ждёт подтверждения от Luna, что разговор с Алисой завершён.',
+    native_color: 'Экран занят прошивкой. Для штатной анимации передан первый цвет палитры.',
+    firmware: 'Full Music ждёт освобождения экрана и сохраняет штатную индикацию.',
+    no_pcm: 'Для выбранного эффекта нужен доступный аудиопоток плеера.',
+    airplay: 'Режим приёмника выбирается в AirPlay. После остановки вернётся выбранный здесь режим.'
+  };
+  byId('detail').textContent = detail[r.state] || 'При запуске AirPlay подсветка переходит к приёмнику.';
+  byId('stationNote').hidden = r.model !== 'yandexstation_2';
+  const notes = [];
+  if (r.leds && !r.pcm) notes.push('Аудиомикшер недоступен. «Лава» и эквалайзер отключены.');
+  if (r.invalid_file) notes.push('Файл настроек повреждён. Загружены исходные значения. Сохранение заменит файл.');
+  byId('warning').hidden = !notes.length;
+  byId('warning').textContent = notes.join(' ');
+  for (const mode of ['eq','lava']) byId('mode').querySelector(`[value="${mode}"]`).disabled = !r.pcm;
+  byId('editor').hidden = !r.leds;
+}
+function message(text, error = false) {
+  byId('notice').textContent = text;
+  byId('notice').className = error ? 'bad' : 'mut';
+}
+// Luna injects its fetch bridge. Each oneshot emits one bounded, tagged
+// line. Never replay a write after losing its acknowledgement.
+async function request(action) {
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+  const req = {id, action};
+  if (action === 'save') Object.assign(req, {revision: saved.revision, settings: fields()});
+  const start = await fetch('/api/plugins/airplay.music-command/invoke', {
+    method:'POST', headers:{'Content-Type':'application/json','X-Luna-Local':'1'},
+    body:JSON.stringify({args:[JSON.stringify(req)]})
+  });
+  if (!start.ok) throw Error('Включите «Full Music · Настройки света» в Luna и разрешите запуск бинарных плагинов. HTTP ' + start.status);
+  for (let i = 0; i < 30; i++) {
+    await new Promise(resolve => setTimeout(resolve, 180));
+    const logs = await fetch('/api/plugins/airplay.music-command/logs', {cache:'no-store'});
+    if (!logs.ok) throw Error('Нет доступа к ответам команды Full Music.');
+    for (const line of (await logs.text()).split('\n').reverse()) {
+      if (!line.startsWith('FM1 ')) continue;
+      let r;
+      try {
+        r = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(line.slice(4)), c => c.charCodeAt(0))));
+      } catch { continue; }
+      if (r.id === id) return r;
+    }
+  }
+  throw Error('Нет ответа. Обновите состояние перед повтором.');
+}
+const conflict = 'Настройки изменились или служба перезапущена. Загрузите их со станции, чтобы продолжить.';
+async function sync(action, discard = false) {
+  if (busy) return;
+  busy = true;
+  controls();
+  let timer;
+  try {
+    const r = await Promise.race([request(action), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Luna не ответила. Обновите состояние.')), 10000);
+    })]);
+    if (r.status === 409) { stale = true; message(conflict, true); return; }
+    if (r.status !== 200) throw Error(({
+      503:'Запустите «Full Music — музыка и свет» в Luna и обновите состояние.',
+      422:'Этот режим сейчас недоступен. Обновите состояние.',
+      500:'Не удалось записать настройки. Проверьте свободное место.'
+    })[r.status] || 'Проверьте параметры подсветки.');
+    // The save acknowledgement can arrive before the display's next frame.
+    // Read the actual state once; never retry a write on a lost response.
+    if (action === 'save') {
+      try {
+        const now = await Promise.race([request('read'), new Promise(resolve => setTimeout(resolve, 3000))]);
+        if (now?.status === 200 && now.revision === r.revision) r.state = now.state;
+        else r.state = 'pending';
+      } catch { r.state = 'pending'; }
+    }
+    describe(r);
+    if (action === 'read' && dirty && !discard) {
+      stale = saved.revision !== r.revision;
+      message(stale ? conflict : 'Изменения ещё не сохранены.', stale);
+      return;
+    }
+    saved = r;
+    stale = false;
+    dirty = r.invalid_file === true;
+    fill(r.settings);
+    message(action === 'save' ? 'Сохранено. Перезапуск не нужен.' : 'Настройки загружены.');
+  } catch (e) {
+    byId('state').className = 'pill bad';
+    byId('state').textContent = 'Нет связи';
+    byId('detail').textContent = e.message;
+    if (action === 'save') message('Сохранение не подтверждено. Обновите состояние.', true);
+  } finally { clearTimeout(timer); busy = false; controls(); }
+}
+function changed() {
+  dirty = true;
+  message(stale ? conflict : 'Изменения ещё не сохранены.', stale);
+  controls();
+}
+byId('editor').oninput = changed;
+byId('editor').onsubmit = event => {
+  event.preventDefault();
+  if (!byId('save').disabled) sync('save');
+};
+byId('refresh').onclick = () => sync('read');
+byId('discard').onclick = () => sync('read', true);
+byId('reset').onclick = () => { fill(saved.defaults); changed(); };
+sync('read');
+</script>
+</body>
+</html>

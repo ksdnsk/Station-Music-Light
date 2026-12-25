@@ -67,6 +67,9 @@ func parsePlaybackMix(text string) (playbackMix, error) {
 	return playbackMix{}, fmt.Errorf("unsupported ALSA playback mixer")
 }
 func (m playbackMix) stockPlayerAlone() bool {
+	if m.pcm == "" {
+		return false
+	}
 	data, err := os.ReadFile("/proc/sysvipc/shm")
 	if err != nil {
 		return false
@@ -87,6 +90,9 @@ func (m playbackMix) stockPlayerAlone() bool {
 }
 func (m playbackMix) sample(s *spectrum, envelope *float64) bool {
 	pcm := m.pcm
+	if pcm == "" {
+		return false
+	}
 	params, err := os.ReadFile(pcm + "hw_params")
 	if err != nil {
 		return false

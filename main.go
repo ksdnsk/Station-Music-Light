@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/ryysel/Station-Music-Light/internal/lightwire"
 )
 
 type luna struct {
@@ -145,7 +147,7 @@ func observeSpeech(ctx context.Context, l luna, idleUntil *atomic.Int64, interru
 		}
 	}
 }
-func (o output) frame(rgb [3]float64, s *spectrum, animated bool) []string {
+func (o output) artworkRGB(rgb [3]float64) [3]float64 {
 	if !o.usesArtworkAccents() {
 		if rgb == [3]float64{} {
 			rgb = [3]float64{.22, .22, .27}
@@ -164,6 +166,20 @@ func (o output) frame(rgb [3]float64, s *spectrum, animated bool) []string {
 			rgb[i] /= peak
 		}
 	}
+	return rgb
+}
+
+func (o output) coverFrame(rgb [3]float64, brightness int) []string {
+	color := lightHex(o.artworkRGB(rgb), float64(brightness)/100)
+	colors := make([]string, o.count)
+	for i := range colors {
+		colors[i] = color
+	}
+	return colors
+}
+
+func (o output) frame(rgb [3]float64, s *spectrum, animated bool) []string {
+	rgb = o.artworkRGB(rgb)
 	count := o.count
 	levels := [3]float64{s.history[0], math.Max(s.history[1], s.history[2]), s.history[3]}
 	out := make([]string, count)
@@ -220,35 +236,39 @@ func run(ctx context.Context, l luna) {
 	workers.Add(1)
 	go func() { defer workers.Done(); runMedia(ctx, &art, &interrupts, ready) }()
 	lights, err := deviceOutput(ctx, l)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
-		if ctx.Err() == nil {
-			fmt.Fprintln(os.Stderr, "Music Light:", err)
+		fmt.Fprintln(os.Stderr, "Music Light:", err)
+		lights.count = 0
+	}
+	var mix playbackMix
+	if conf, err := os.ReadFile("/etc/asound.conf"); err == nil {
+		mix, _ = parsePlaybackMix(string(conf))
+	}
+	state := os.Getenv("LUNA_PLUGIN_STATE")
+	panel := newLightPanel(state, lights, mix.pcm != "")
+	if state != "" {
+		if stop, err := panel.listen(lightwire.Socket(state)); err != nil {
+			log.Printf("Full Music: light settings unavailable: %v", err)
+		} else {
+			defer stop()
 		}
+	}
+	if lights.count == 0 {
 		<-ctx.Done()
 		return
 	}
 	if lights.fb != nil {
 		defer lights.fb.Close()
 	}
-	var palette *stationPalette
-	var mix playbackMix
-	if conf, err := os.ReadFile("/etc/asound.conf"); err == nil {
-		mix, _ = parsePlaybackMix(string(conf))
-	}
 	workers.Add(1)
 	go func() { defer workers.Done(); art.watch(ctx, lights.usesArtworkAccents()) }()
-	var spectrum spectrum
-	var envelope float64
-	colorMusic := newColorMusicVisualizer()
-	owned := false
-	var lit *musicTrack
+	show := lightShow{out: lights, art: &art, mix: mix, receiver: newColorMusicVisualizer(), lock: airplayLockPath}
+	defer show.release(context.Background())
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	defer func() {
-		if owned && (lights.fb != nil || time.Now().UnixNano() < idleUntil.Load()) {
-			_ = lights.off(context.Background())
-		}
-	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -257,106 +277,16 @@ func run(ctx context.Context, l luna) {
 			if lights.fb != nil {
 				art.nativeMusic.Store(caps.Native)
 				if caps.Palette {
-					palette = &stationPalette{}
-					defer palette.close()
+					show.palette = &stationPalette{}
+					defer show.palette.close()
 				}
 			}
 		case <-tick.C:
-			playing, external := airplayDisplay(airplayLockPath)
-			airplayLightShow := playing && external && lights.fb != nil && colorMusic.enabled()
-			if playing && !airplayLightShow {
-				// The receiver now owns the lights. Never send a late Off to its ring.
-				if owned && lights.fb != nil {
-					_ = lights.off(ctx)
-				}
-				owned = false
-				lit = nil
-				continue
-			}
-			replacement := art.displayTrack()
-			if replacement == nil {
-				lit = nil
-			}
-			rgb := art.color.Load()
-			if palette != nil && !airplayLightShow {
-				// During native music let Quasar render the cover hue itself.
-				// It can immediately overlay listening, calls or notifications.
-				speechIdle := idleUntil.Load() > time.Now().UnixNano()
-				// A native preset only configures the music layer. A speech overlay
-				// (or a gap between speech events) must not reset that preset to
-				// random while this recording is still playing. Direct framebuffer
-				// writes below remain gated on a current idle speech observation.
-				playingReplacement := art.renderingNative.Load() || art.promotionCover.Load() != nil
-				var nativeColor *[3]float64
-				if playingReplacement || (replacement == nil && speechIdle && rgb != nil && mix.pcm != "" && mix.stockPlayerAlone()) {
-					nativeColor = rgb
-				}
-				_ = palette.update(ctx, nativeColor)
-				if nativeColor != nil && palette.active {
-					if replacement != nil && speechIdle {
-						// The native renderer may acknowledge the palette before drawing its
-						// first lit group frame. Fill only a blank main panel and leave the
-						// firmware's logo and any active animation alone.
-						if hold, err := lights.fb.fillMusicGap(*nativeColor); err == nil {
-							owned = hold
-						}
-					} else if owned && lights.off(ctx) == nil {
-						owned = false
-					}
-					continue
-				}
-			}
-			if idleUntil.Load() <= time.Now().UnixNano() {
-				if lights.fb != nil && owned && lights.off(ctx) != nil {
-					continue
-				}
-				owned = false
-				continue
-			}
-			if rgb == nil && replacement != nil {
-				// Missing artwork and a successfully decoded black cover are distinct.
-				rgb = &[3]float64{}
-				if lights.usesArtworkAccents() {
-					rgb = &[3]float64{.07, .07, .07}
-				}
-			}
-			// A running dmix buffer alone cannot identify the audio owner.
-			nativeSource := rgb != nil && (replacement != nil || (mix.pcm != "" && mix.stockPlayerAlone()))
-			animated := (airplayLightShow || nativeSource) && mix.pcm != "" && mix.sample(&spectrum, &envelope)
-			if (!airplayLightShow && !nativeSource) || (airplayLightShow && !animated) {
-				if owned {
-					if err := lights.off(ctx); err == nil {
-						owned = false
-					}
-				}
-				continue
-			}
-			if time.Now().UnixNano() >= idleUntil.Load() {
-				if lights.fb != nil && owned && lights.off(ctx) != nil {
-					continue
-				}
-				owned = false
-				continue
-			}
-			var colors []string
-			if airplayLightShow {
-				colors = colorMusic.frame(&spectrum, lights)
-				if colors == nil {
-					continue
-				}
-			} else {
-				colors = lights.frame(*rgb, &spectrum, animated)
-			}
-			if err := lights.draw(ctx, colors); err == nil {
-				owned = true
-				if replacement != nil && replacement != lit && art.color.Load() != nil {
-					lit = replacement
-					fmt.Fprintf(os.Stderr, "Music Light: track %s: cover colors sent to %d LEDs (animated=%t)\n", replacement.id, lights.count, animated)
-				}
-			}
+			panel.state.Store(show.tick(ctx, panel.current.Load()))
 		}
 	}
 }
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

@@ -171,6 +171,10 @@ func (f *framebufferLED) Colors(_ context.Context, colors []string) error {
 // frame. The five logo pixels are owned by the firmware, including during
 // a music handoff. Treat the RGBW white channel as illuminated too.
 func (f *framebufferLED) fillMusicGap(rgb [3]float64) (bool, error) {
+	return f.fillMusicGapAt(rgb, .35)
+}
+
+func (f *framebufferLED) fillMusicGapAt(rgb [3]float64, gain float64) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	current, err := f.currentFrame()
@@ -190,7 +194,7 @@ func (f *framebufferLED) fillMusicGap(rgb [3]float64) (bool, error) {
 	}
 	pixel := make([]byte, f.bytesPerPixel)
 	for i, v := range rgb {
-		pixel[i] = byte(0.35 * 255 * v / peak)
+		pixel[i] = byte(gain * 255 * v / peak)
 	}
 	fill := bytes.Repeat(pixel, station2PanelLEDs)
 	if !bytes.Equal(main, fill) {
@@ -209,6 +213,12 @@ func (f *framebufferLED) releaseLocked() error {
 	current, err := f.currentFrame()
 	if err != nil {
 		return err
+	}
+	// The firmware may have started a logo animation after our final
+	// full frame. In that case release only an unchanged main panel.
+	panel := station2PanelLEDs * f.bytesPerPixel
+	if len(f.lastFrame) > panel && !bytes.Equal(current, f.lastFrame) {
+		f.lastFrame = f.lastFrame[:panel]
 	}
 	if bytes.HasPrefix(current, f.lastFrame) {
 		current = current[:len(f.lastFrame)]
