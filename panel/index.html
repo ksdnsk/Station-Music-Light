@@ -162,9 +162,11 @@ function message(text, error = false) {
 }
 // Luna injects its fetch bridge. Each oneshot emits one bounded, tagged
 // line. Never replay a write after losing its acknowledgement.
-async function request(action) {
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+function requestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, '0')).join('');
+}
+async function request(action, id) {
   const req = {id, action};
   if (action === 'save') Object.assign(req, {revision: saved.revision, settings: fields()});
   const start = await fetch('/api/plugins/airplay.music-command/invoke', {
@@ -187,31 +189,41 @@ async function request(action) {
   }
   throw Error('Нет ответа. Обновите состояние перед повтором.');
 }
+async function exchange(action, id) {
+  let timer;
+  try {
+    return await Promise.race([request(action, id), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('Luna не ответила. Обновите состояние.')), 10000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+async function update(action) {
+  const id = requestId();
+  if (action === 'read') return exchange(action, id);
+  const ack = await exchange(action, id).catch(() => null);
+  if (ack && ack.status !== 200 && ack.status !== 503) return ack;
+  // The next frame may arrive after the write. A fresh read also recovers
+  // the exact receipt if Luna cancelled the helper or storage was slow.
+  const latest = await exchange('read', requestId()).catch(() => null);
+  if (latest?.status === 200 && latest.last_write === id) return latest;
+  if (latest?.status === 200 && latest.revision !== saved.revision) return {status:409};
+  if (ack?.status === 200) return {...ack, state:'pending'};
+  if (latest?.status === 503) return latest;
+  throw Error('Нет подтверждения записи. Обновите состояние.');
+}
 const conflict = 'Настройки изменились или служба перезапущена. Загрузите их со станции, чтобы продолжить.';
 async function sync(action, discard = false) {
   if (busy) return;
   busy = true;
   controls();
-  let timer;
   try {
-    const r = await Promise.race([request(action), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Luna не ответила. Обновите состояние.')), 10000);
-    })]);
+    const r = await update(action);
     if (r.status === 409) { stale = true; message(conflict, true); return; }
     if (r.status !== 200) throw Error(({
       503:'Запустите «Full Music — музыка и свет» в Luna и обновите состояние.',
       422:'Этот режим сейчас недоступен. Обновите состояние.',
       500:'Не удалось записать настройки. Проверьте свободное место.'
     })[r.status] || 'Проверьте параметры подсветки.');
-    // The save acknowledgement can arrive before the display's next frame.
-    // Read the actual state once; never retry a write on a lost response.
-    if (action === 'save') {
-      try {
-        const now = await Promise.race([request('read'), new Promise(resolve => setTimeout(resolve, 3000))]);
-        if (now?.status === 200 && now.revision === r.revision) r.state = now.state;
-        else r.state = 'pending';
-      } catch { r.state = 'pending'; }
-    }
     describe(r);
     if (action === 'read' && dirty && !discard) {
       stale = saved.revision !== r.revision;
@@ -228,7 +240,7 @@ async function sync(action, discard = false) {
     byId('state').textContent = 'Нет связи';
     byId('detail').textContent = e.message;
     if (action === 'save') message('Сохранение не подтверждено. Обновите состояние.', true);
-  } finally { clearTimeout(timer); busy = false; controls(); }
+  } finally { busy = false; controls(); }
 }
 function changed() {
   dirty = true;

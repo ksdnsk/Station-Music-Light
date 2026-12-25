@@ -20,7 +20,7 @@ func exchange(path string, req lightwire.Request) lightwire.Reply {
 		return unavailable
 	}
 	defer conn.Close()
-	if conn.SetDeadline(time.Now().Add(2*time.Second)) != nil || json.NewEncoder(conn).Encode(req) != nil {
+	if conn.SetDeadline(time.Now().Add(5*time.Second)) != nil || json.NewEncoder(conn).Encode(req) != nil {
 		return unavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(conn, lightwire.Limit+1))

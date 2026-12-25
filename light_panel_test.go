@@ -75,11 +75,12 @@ func TestLightPanelRoundTrip(t *testing.T) {
 		req := lightwire.Request{Action: "save", Revision: r.Revision, Settings: &cfg}
 		r = rpc(req, 200)
 		rpc(req, 409)
-		if r.Revision == req.Revision || !reflect.DeepEqual(*rpc(read, 200).Settings, cfg) {
+		confirmed := rpc(read, 200)
+		if confirmed.LastWrite != r.ID || r.Revision == req.Revision || !reflect.DeepEqual(*confirmed.Settings, cfg) {
 			t.Fatal(mode)
 		}
 		reopened := newLightPanel(state, out, true)
-		if reopened.current.Load().revision == r.Revision || !reflect.DeepEqual(reopened.current.Load().settings, cfg) {
+		if reopened.current.Load().lastWrite != "" || reopened.current.Load().revision == r.Revision || !reflect.DeepEqual(reopened.current.Load().settings, cfg) {
 			t.Fatal("restart", mode)
 		}
 	}

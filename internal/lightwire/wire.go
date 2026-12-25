@@ -66,6 +66,7 @@ type Request struct {
 }
 
 type Reply struct {
+	LastWrite   string    `json:"last_write,omitempty"`
 	ID          string    `json:"id"`
 	Status      int       `json:"status"`
 	Model       string    `json:"model,omitempty"`

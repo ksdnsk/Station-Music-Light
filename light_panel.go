@@ -18,6 +18,7 @@ import (
 )
 
 type lightSnapshot struct {
+	lastWrite   string
 	settings    lightwire.Settings
 	revision    string
 	invalidFile bool
@@ -128,7 +129,7 @@ func (p *lightPanel) handle(req lightwire.Request) lightwire.Reply {
 			reply.Status = 422
 			return reply
 		}
-		next := &lightSnapshot{settings: *req.Settings, revision: revision()}
+		next := &lightSnapshot{lastWrite: req.ID, settings: *req.Settings, revision: revision()}
 		if next.revision == "" || p.path == "" || saveLightSettings(p.path, next.settings) != nil {
 			reply.Status = 500
 			return reply
@@ -140,7 +141,7 @@ func (p *lightPanel) handle(req lightwire.Request) lightwire.Reply {
 	}
 	defaults := lightwire.Defaults()
 	return lightwire.Reply{ID: req.ID, Status: 200, State: p.state.Load().(string), Model: p.model, LEDs: p.count, PCM: p.pcm,
-		Revision: s.revision, Settings: &s.settings, Defaults: &defaults, InvalidFile: s.invalidFile}
+		Revision: s.revision, LastWrite: s.lastWrite, Settings: &s.settings, Defaults: &defaults, InvalidFile: s.invalidFile}
 }
 
 func (p *lightPanel) serve(c net.Conn) {
@@ -156,7 +157,12 @@ func (p *lightPanel) serve(c net.Conn) {
 	if lightwire.Decode(data[:len(data)-1], &req) != nil {
 		return
 	}
-	_ = json.NewEncoder(c).Encode(p.handle(req))
+	// An fsync on busy storage may outlast the request read deadline.
+	// Keep the receipt in memory for clients that miss the reply.
+	reply := p.handle(req)
+	if c.SetWriteDeadline(time.Now().Add(time.Second)) == nil {
+		_ = json.NewEncoder(c).Encode(reply)
+	}
 }
 
 func (p *lightPanel) listen(path string) (func(), error) {
