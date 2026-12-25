@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const colorMusicEnabled = true
-
 type colorMusicConfig struct {
 	Enabled    *bool    `json:"enabled"`
 	Background string   `json:"background"`
@@ -34,13 +32,14 @@ type colorMusicVisualizer struct {
 	speed    [8]float64
 	phase    [8]float64
 	rng      *rand.Rand
+	palette  [][3]float64
 	cfg      colorMusicConfig
 	cfgAt    time.Time
 	cfgPath  string
 }
 
 func defaultColorMusicConfig() colorMusicConfig {
-	on := true
+	on := false
 	return colorMusicConfig{
 		Enabled:    &on,
 		Background: "#00011e",
@@ -65,6 +64,7 @@ func newColorMusicVisualizer() *colorMusicVisualizer {
 		v.phase[i] = v.rng.Float64() * 2 * math.Pi
 	}
 	v.colorPos = v.rng.Float64()
+	v.setConfig(defaultColorMusicConfig())
 	v.refreshConfig()
 	return v
 }
@@ -76,14 +76,42 @@ func (v *colorMusicVisualizer) refreshConfig() {
 	}
 	v.cfgAt = now
 	data, err := os.ReadFile(v.cfgPath)
-	if err != nil {
+	if os.IsNotExist(err) {
+		v.setConfig(defaultColorMusicConfig())
+		return
+	}
+	if err != nil || len(data) > 16384 {
 		return
 	}
 	cfg := defaultColorMusicConfig()
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return
 	}
+	v.setConfig(cfg)
+}
+
+func (v *colorMusicVisualizer) enabled() bool {
+	v.refreshConfig()
+	return v.cfg.Enabled != nil && *v.cfg.Enabled
+}
+
+func (v *colorMusicVisualizer) setConfig(cfg colorMusicConfig) {
 	v.cfg = cfg
+	v.palette = v.palette[:0]
+	for _, raw := range cfg.Colors {
+		if c, ok := parseColor(raw); ok {
+			v.palette = append(v.palette, c)
+		}
+		if len(v.palette) == 32 {
+			break
+		}
+	}
+	if len(v.palette) == 0 {
+		for _, raw := range defaultColorMusicConfig().Colors {
+			c, _ := parseColor(raw)
+			v.palette = append(v.palette, c)
+		}
+	}
 }
 
 func parseColor(value string) ([3]float64, bool) {
@@ -130,15 +158,14 @@ func colorByte(v float64) int {
 // models fall back to a 1D version along their ring. Spot colours walk
 // continuously through the configured palette.
 func (v *colorMusicVisualizer) frame(s *spectrum, o output) []string {
-	v.refreshConfig()
-	if v.cfg.Enabled != nil && !*v.cfg.Enabled {
+	if !v.enabled() {
 		return nil
 	}
 	count := o.count
-	out := make([]string, count)
 	if count <= 0 {
-		return out
+		return nil
 	}
+	out := make([]string, count)
 	now := time.Now()
 	dt := 0.05
 	if !v.last.IsZero() {
@@ -190,17 +217,9 @@ func (v *colorMusicVisualizer) frame(s *spectrum, o output) []string {
 
 	bg, ok := parseColor(v.cfg.Background)
 	if !ok {
-		bg = [3]float64{0, 1.0 / 255, 0x1e}
+		bg = [3]float64{0, 1.0 / 255, 30.0 / 255}
 	}
-	colors := make([][3]float64, 0, len(v.cfg.Colors))
-	for _, raw := range v.cfg.Colors {
-		if c, ok := parseColor(raw); ok {
-			colors = append(colors, c)
-		}
-	}
-	if len(colors) == 0 {
-		colors = [][3]float64{{0, .85, 1}, {.25, .42, 1}, {.70, .30, 1}, {1, .25, .83}, {0, .90, .61}, {1, .82, .25}}
-	}
+	colors := v.palette
 	spots := v.cfg.Spots
 	if spots < 1 {
 		spots = 1
@@ -272,7 +291,7 @@ func (v *colorMusicVisualizer) frame(s *spectrum, o output) []string {
 		}
 	} else {
 		// 1D fallback for ring/logo models.
-		span := math.Max(1, float64(count-1))
+		span := float64(count)
 		for j := 0; j < spots; j++ {
 			grp := j % 3
 			amp := amps[grp]

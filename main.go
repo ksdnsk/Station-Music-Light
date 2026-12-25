@@ -262,7 +262,17 @@ func run(ctx context.Context, l luna) {
 				}
 			}
 		case <-tick.C:
-			airplayLightShow := colorMusicEnabled && airplayPlaying(airplayLockPath)
+			playing, external := airplayDisplay(airplayLockPath)
+			airplayLightShow := playing && external && lights.fb != nil && colorMusic.enabled()
+			if playing && !airplayLightShow {
+				// The receiver now owns the lights. Never send a late Off to its ring.
+				if owned && lights.fb != nil {
+					_ = lights.off(ctx)
+				}
+				owned = false
+				lit = nil
+				continue
+			}
 			replacement := art.displayTrack()
 			if replacement == nil {
 				lit = nil
@@ -310,8 +320,10 @@ func run(ctx context.Context, l luna) {
 					rgb = &[3]float64{.07, .07, .07}
 				}
 			}
-			animated := mix.pcm != "" && mix.sample(&spectrum, &envelope)
-			if !animated && (rgb == nil || (replacement == nil && (mix.pcm == "" || !mix.stockPlayerAlone()))) {
+			// A running dmix buffer alone cannot identify the audio owner.
+			nativeSource := rgb != nil && (replacement != nil || (mix.pcm != "" && mix.stockPlayerAlone()))
+			animated := (airplayLightShow || nativeSource) && mix.pcm != "" && mix.sample(&spectrum, &envelope)
+			if (!airplayLightShow && !nativeSource) || (airplayLightShow && !animated) {
 				if owned {
 					if err := lights.off(ctx); err == nil {
 						owned = false
@@ -327,13 +339,12 @@ func run(ctx context.Context, l luna) {
 				continue
 			}
 			var colors []string
-			if animated && airplayLightShow {
+			if airplayLightShow {
 				colors = colorMusic.frame(&spectrum, lights)
-			}
-			if colors == nil {
-				if rgb == nil {
-					rgb = &[3]float64{}
+				if colors == nil {
+					continue
 				}
+			} else {
 				colors = lights.frame(*rgb, &spectrum, animated)
 			}
 			if err := lights.draw(ctx, colors); err == nil {

@@ -23,7 +23,11 @@ func TestPlayingReceiverLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_WRLCK}); err != nil {
+	lock := unix.Flock_t{Type: unix.F_WRLCK}
+	if os.Getenv("TEST_EXTERNAL_DISPLAY") == "1" {
+		lock.Len = 1
+	}
+	if err = unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lock); err != nil {
 		t.Fatal(err)
 	}
 	os.Stdout.WriteString("playing\n")
@@ -85,5 +89,35 @@ func TestAirPlayInterruptsReplacementWithoutAdvancingOrResuming(t *testing.T) {
 	}
 	if airplayPlaying(path) {
 		t.Fatal("receiver exit left stale ownership")
+	}
+}
+
+func TestAirPlayDisplayRequiresHandoff(t *testing.T) {
+	for _, delegate := range []string{"0", "1"} {
+		path := t.TempDir() + "/playback.lock"
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPlayingReceiverLock$")
+		cmd.Env = append(os.Environ(), "TEST_AIRPLAY_LOCK="+path, "TEST_EXTERNAL_DISPLAY="+delegate)
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = bufio.NewReader(output).ReadString(10)
+		active, external := airplayDisplay(path)
+		input.Close()
+		if e := cmd.Wait(); e != nil || err != nil || !active || external != (delegate == "1") {
+			t.Fatal(e, err, active, external)
+		}
+		if active, external := airplayDisplay(path); active || external {
+			t.Fatal("stale lock")
+		}
 	}
 }
