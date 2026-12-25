@@ -239,6 +239,7 @@ func run(ctx context.Context, l luna) {
 	go func() { defer workers.Done(); art.watch(ctx, lights.usesArtworkAccents()) }()
 	var spectrum spectrum
 	var envelope float64
+	colorMusic := newColorMusicVisualizer()
 	owned := false
 	var lit *musicTrack
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -261,12 +262,13 @@ func run(ctx context.Context, l luna) {
 				}
 			}
 		case <-tick.C:
+			airplayLightShow := colorMusicEnabled && airplayPlaying(airplayLockPath)
 			replacement := art.displayTrack()
 			if replacement == nil {
 				lit = nil
 			}
 			rgb := art.color.Load()
-			if palette != nil {
+			if palette != nil && !airplayLightShow {
 				// During native music let Quasar render the cover hue itself.
 				// It can immediately overlay listening, calls or notifications.
 				speechIdle := idleUntil.Load() > time.Now().UnixNano()
@@ -308,7 +310,8 @@ func run(ctx context.Context, l luna) {
 					rgb = &[3]float64{.07, .07, .07}
 				}
 			}
-			if rgb == nil || (replacement == nil && (mix.pcm == "" || !mix.stockPlayerAlone())) {
+			animated := mix.pcm != "" && mix.sample(&spectrum, &envelope)
+			if !animated && (rgb == nil || (replacement == nil && (mix.pcm == "" || !mix.stockPlayerAlone()))) {
 				if owned {
 					if err := lights.off(ctx); err == nil {
 						owned = false
@@ -316,7 +319,6 @@ func run(ctx context.Context, l luna) {
 				}
 				continue
 			}
-			animated := mix.pcm != "" && mix.sample(&spectrum, &envelope)
 			if time.Now().UnixNano() >= idleUntil.Load() {
 				if lights.fb != nil && owned && lights.off(ctx) != nil {
 					continue
@@ -324,7 +326,17 @@ func run(ctx context.Context, l luna) {
 				owned = false
 				continue
 			}
-			if err := lights.draw(ctx, lights.frame(*rgb, &spectrum, animated)); err == nil {
+			var colors []string
+			if animated && airplayLightShow {
+				colors = colorMusic.frame(&spectrum, lights)
+			}
+			if colors == nil {
+				if rgb == nil {
+					rgb = &[3]float64{}
+				}
+				colors = lights.frame(*rgb, &spectrum, animated)
+			}
+			if err := lights.draw(ctx, colors); err == nil {
 				owned = true
 				if replacement != nil && replacement != lit && art.color.Load() != nil {
 					lit = replacement
